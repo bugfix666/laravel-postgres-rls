@@ -1,0 +1,7 @@
+/vendor/
+/.phpunit.cache/
+/.env
+/.env.*
+/composer.lock
+
+/.phpstan-cache/

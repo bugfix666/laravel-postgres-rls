@@ -1,0 +1,61 @@
+{
+    "name": "bugfix666/laravel-postgres-rls",
+    "description": "Explicit PostgreSQL row-level security context and policy management for Laravel",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "ext-pdo": "*",
+        "ext-pdo_pgsql": "*",
+        "illuminate/console": "^13.0",
+        "illuminate/database": "^13.0",
+        "illuminate/support": "^13.0",
+        "php": "^8.4"
+    },
+    "require-dev": {
+        "illuminate/log": "^13.0",
+        "illuminate/queue": "^13.0",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^12.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Bugfix666\\LaravelPostgresRls\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Bugfix666\\LaravelPostgresRls\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Bugfix666\\LaravelPostgresRls\\RlsServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "@php vendor/bin/phpunit --fail-on-skipped --fail-on-incomplete --fail-on-empty-test-suite",
+        "test:pgsql": "@php vendor/bin/phpunit --configuration=phpunit.pgsql.xml --fail-on-skipped --fail-on-incomplete --fail-on-empty-test-suite",
+        "analyse": "@php vendor/bin/phpstan analyse --no-progress --memory-limit=512M",
+        "test:contracts": [
+            "@php tests/Standalone/policy-audit.php",
+            "@php tests/Standalone/scope-guard.php",
+            "@php tests/Standalone/policy-baseline.php",
+            "@php tests/Standalone/integration-contracts.php"
+        ],
+        "verify": [
+            "@test:contracts",
+            "@analyse",
+            "@test",
+            "@test:pgsql",
+            "@test:pgbouncer"
+        ],
+        "benchmark": "@php tools/benchmark.php",
+        "test:pgbouncer": "@php vendor/bin/phpunit --configuration=phpunit.pgbouncer.xml --fail-on-skipped --fail-on-incomplete --fail-on-empty-test-suite"
+    },
+    "suggest": {
+        "illuminate/log": "Required only for Laravel Context and QueueMiddleware integrations (provided by the full Laravel framework).",
+        "illuminate/queue": "Required with illuminate/log for standalone Laravel Context repository support; full Laravel already provides both."
+    }
+}
