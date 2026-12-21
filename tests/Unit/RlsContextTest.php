@@ -11,7 +11,6 @@ use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use LogicException;
 use PDO;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -19,7 +18,7 @@ final class RlsContextTest extends TestCase
 {
     public function test_local_context_requires_a_transaction_and_uses_the_writer(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
         $statement = $this->mockScopePdo($connection);
@@ -146,7 +145,7 @@ final class RlsContextTest extends TestCase
 
     public function test_clear_removes_session_and_local_values_in_caller_transaction(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
         $statement = $this->mockScopePdo($connection);
@@ -175,7 +174,7 @@ final class RlsContextTest extends TestCase
 
     public function test_overlapping_scopes_on_same_connection_are_rejected_across_instances(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
@@ -216,7 +215,7 @@ final class RlsContextTest extends TestCase
 
     public function test_batch_is_one_parameterized_statement_and_validates_every_value_before_sql(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
         $statement = $this->mockScopePdo($connection);
@@ -230,7 +229,7 @@ final class RlsContextTest extends TestCase
 
     public function test_scope_disallows_undeclared_settings_across_context_instances(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
@@ -270,6 +269,18 @@ final class RlsContextTest extends TestCase
         $original = $this->createStub(PDO::class);
         $original->method('inTransaction')->willReturn(false);
         $original->method('getAttribute')->willReturn(false);
+        $initialStatement = $this->createStub(\PDOStatement::class);
+        $initialStatement->method('execute')->willReturn(true);
+        $initialStatement->method('closeCursor')->willReturn(true);
+        $original->method('prepare')->willReturn($initialStatement);
+        $stateStatement = $this->createStub(\PDOStatement::class);
+        $stateStatement->method('fetch')->willReturn([
+            'same_role' => 1,
+            'row_security_on' => 1,
+            'no_temp_schema' => 1,
+            'no_temp_privilege' => 1,
+        ]);
+        $original->method('query')->willReturn($stateStatement);
         $current = $original;
         $connection->method('getPdo')->willReturn($original);
         $connection->method('getRawPdo')->willReturnCallback(static function () use (&$current): PDO {
@@ -290,8 +301,16 @@ final class RlsContextTest extends TestCase
         $pdo = $this->createStub(PDO::class);
         $pdo->method('inTransaction')->willReturn(false);
         $pdo->method('getAttribute')->willReturn(false);
-        $first = $this->createMock(GuardedPostgresConnection::class);
-        $second = $this->createMock(GuardedPostgresConnection::class);
+        $stateStatement = $this->createStub(\PDOStatement::class);
+        $stateStatement->method('fetch')->willReturn([
+            'same_role' => 1,
+            'row_security_on' => 1,
+            'no_temp_schema' => 1,
+            'no_temp_privilege' => 1,
+        ]);
+        $pdo->method('query')->willReturn($stateStatement);
+        $first = $this->createStub(GuardedPostgresConnection::class);
+        $second = $this->createStub(GuardedPostgresConnection::class);
         foreach ([$first, $second] as $connection) {
             $connection->method('getDriverName')->willReturn('pgsql');
             $connection->method('getPdo')->willReturn($pdo);
@@ -402,7 +421,7 @@ final class RlsContextTest extends TestCase
 
     public function test_resolver_is_not_called_inside_existing_session_scope(): void
     {
-        $connection = $this->createMock(GuardedPostgresConnection::class);
+        $connection = $this->createStub(GuardedPostgresConnection::class);
         $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
@@ -442,11 +461,11 @@ final class RlsContextTest extends TestCase
         (new RlsContext($connection))->transaction(['example.tenant_id' => 'tenant'], static fn () => self::fail('Unsafe scope executed.'));
     }
 
-    private function mockScopePdo(Connection&MockObject $connection): \PHPUnit\Framework\MockObject\MockObject
+    private function mockScopePdo(Connection $connection): \PHPUnit\Framework\MockObject\MockObject
     {
-        $pdo = $this->createMock(PDO::class);
+        $pdo = $this->createStub(PDO::class);
         $statement = $this->createMock(\PDOStatement::class);
-        $stateStatement = $this->createMock(\PDOStatement::class);
+        $stateStatement = $this->createStub(\PDOStatement::class);
         $marker = null;
         $pdo->method('getAttribute')->willReturn(false);
         $pdo->method('exec')->willReturnCallback(static function (string $sql) use (&$marker): int {

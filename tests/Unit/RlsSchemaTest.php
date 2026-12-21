@@ -18,6 +18,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('transaction')->willReturnCallback(static fn ($operation) => $operation());
         $sql = [];
         $connection->expects(self::exactly(3))->method('statement')->willReturnCallback(static function ($statement) use (&$sql): bool {
@@ -41,6 +42,8 @@ final class RlsSchemaTest extends TestCase
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('getTablePrefix')->willReturn('app_');
+        $connection->expects(self::once())->method('transaction')
+            ->willReturnCallback(static fn (\Closure $operation): mixed => $operation());
         $statements = [];
         $connection->expects(self::exactly(3))->method('statement')->willReturnCallback(static function (string $sql) use (&$statements): bool {
             $statements[] = $sql;
@@ -60,6 +63,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('CREATE POLICY "insert_only" ON "records" FOR INSERT TO "runtime_role" WITH CHECK (tenant_id IS NOT NULL)')
             ->willReturn(true);
@@ -70,6 +74,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->enable('records; DROP TABLE users');
@@ -85,6 +90,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->createPolicy('records', 'unsafe');
@@ -103,6 +109,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('CREATE POLICY "restrict" ON "records" AS RESTRICTIVE FOR SELECT USING (active)')
             ->willReturn(true);
@@ -113,6 +120,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('ALTER POLICY "tenant" ON "public"."records" TO PUBLIC USING (false)')
             ->willReturn(true);
@@ -123,6 +131,7 @@ final class RlsSchemaTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->alterPolicy('records', 'tenant');

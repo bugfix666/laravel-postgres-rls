@@ -33,6 +33,7 @@ final class RlsStatusTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnCallback(static function (string $sql, array $bindings, bool $read): object {
             self::assertFalse($read);
@@ -53,7 +54,7 @@ final class RlsStatusTest extends TestCase
         });
         $report = (new RlsStatus($connection))->inspect('public', ['records' => ['tenant']]);
         $checks = array_column($report['checks'], 'passed', 'check');
-        self::assertFalse($checks['No dangerous role attributes, memberships or database/schema CREATE']);
+        self::assertFalse($checks['No dangerous role attributes, memberships or effective database/schema grants']);
         self::assertFalse($checks['public.records exact policy-name inventory']);
         self::assertTrue($checks['public.records applicable permissive policy exists']);
     }
@@ -62,6 +63,7 @@ final class RlsStatusTest extends TestCase
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnOnConsecutiveCalls(
             (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
@@ -88,6 +90,7 @@ final class RlsStatusTest extends TestCase
             };
             $connection = $this->createStub(Connection::class);
             $connection->method('getDriverName')->willReturn('pgsql');
+            $connection->method('getTablePrefix')->willReturn('');
             $connection->method('transactionLevel')->willReturn(0);
             $connection->method('selectOne')->willReturnOnConsecutiveCalls(
                 (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
