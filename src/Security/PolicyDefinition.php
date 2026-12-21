@@ -51,8 +51,18 @@ final class PolicyDefinition
             || ($check !== null && (! is_string($check) || trim($check) === '' || str_contains($check, "\0")))) {
             throw new InvalidArgumentException('Expected an exact catalog predicate or null.');
         }
-        if (($command === 'INSERT' && $using !== null)
-            || (in_array($command, ['SELECT', 'DELETE'], true) && $check !== null)) {
+
+        // PostgreSQL permits omitted predicates. For ALL/UPDATE, an omitted
+        // WITH CHECK inherits USING; an omitted USING is permissive. For
+        // INSERT, USING is not a legal clause; SELECT/DELETE cannot use CHECK.
+        // This is catalog normalization, not the stricter migration API policy.
+        $predicatesMatchCommand = match ($command) {
+            'INSERT' => $using === null,
+            'SELECT', 'DELETE' => $check === null,
+            'UPDATE', 'ALL' => true,
+            default => false,
+        };
+        if (! $predicatesMatchCommand) {
             throw new InvalidArgumentException('Predicates do not match the policy command.');
         }
 

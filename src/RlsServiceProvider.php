@@ -34,6 +34,7 @@ final class RlsServiceProvider extends ServiceProvider
             $connection = new GuardedPostgresConnection($pdo, $database, $prefix, $config);
             if ($connection->usesTransactionPooling()) {
                 $connection->poolingSettingNames();
+                $connection->poolingSearchPath();
             }
 
             return $connection;

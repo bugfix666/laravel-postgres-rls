@@ -27,6 +27,27 @@ final class SqlNames
         return '"'.$name.'"';
     }
 
+    /** Apply Laravel's configured prefix to the table component, preserving an optional schema. */
+    public static function withTablePrefix(string $name, string $prefix): string
+    {
+        // Validate the logical identifier before a non-empty prefix can turn an
+        // empty table name into an apparently valid physical identifier.
+        self::table($name);
+        $parts = explode('.', $name);
+        if (count($parts) > 2) {
+            throw new InvalidArgumentException('Expected table or schema.table.');
+        }
+
+        $last = array_key_last($parts);
+        $parts[$last] = $prefix.$parts[$last];
+        $resolved = implode('.', $parts);
+
+        // Validate the resolved identifier, including PostgreSQL's 63-byte limit.
+        self::table($resolved);
+
+        return $resolved;
+    }
+
     public static function table(string $name): string
     {
         $parts = explode('.', $name);

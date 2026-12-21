@@ -11,6 +11,7 @@ use Bugfix666\LaravelPostgresRls\Transaction\TransactionMarker;
 use Closure;
 use Illuminate\Database\PostgresConnection;
 use LogicException;
+use PDO;
 
 /** Laravel's normal PostgreSQL connection, with fail-closed RLS and transaction boundaries. */
 class GuardedPostgresConnection extends PostgresConnection
@@ -25,6 +26,44 @@ class GuardedPostgresConnection extends PostgresConnection
     public function getSchemaBuilder()
     {
         return BlueprintIntegration::install(parent::getSchemaBuilder());
+    }
+
+    /** @return PDO */
+    public function getPdo()
+    {
+        $pdo = parent::getPdo();
+        ConnectionGuard::assertResolvedPdo($this, $pdo);
+
+        return $pdo;
+    }
+
+    /** @return PDO */
+    public function getReadPdo()
+    {
+        $pdo = parent::getReadPdo();
+        ConnectionGuard::assertResolvedPdo($this, $pdo);
+
+        return $pdo;
+    }
+
+    /** @return PDO */
+    public function getDirectPdo()
+    {
+        $pdo = parent::getDirectPdo();
+        ConnectionGuard::assertResolvedPdo($this, $pdo);
+
+        return $pdo;
+    }
+
+    /** Execute a package-owned PDO statement through the same guard as Laravel queries. */
+    public function assertRlsExecutionBoundary(): void
+    {
+        $this->guard()->assertExecutionBoundary();
+        $pdo = $this->getRawPdo();
+        if (! $pdo instanceof PDO) {
+            throw new LogicException('RLS context requires a live writer PDO.');
+        }
+        ConnectionGuard::assertRlsSessionSafety($pdo);
     }
 
     /** Explicit deployment contract, never inferred from a PDO identity. */
@@ -49,6 +88,28 @@ class GuardedPostgresConnection extends PostgresConnection
         }
 
         return $mode === PoolingMode::Transaction->value;
+    }
+
+    /** @return list<string> */
+    public function poolingSearchPath(): array
+    {
+        $schemas = $this->getConfig('rls_search_path');
+        if (! is_array($schemas) || ! array_is_list($schemas) || $schemas === []) {
+            throw new LogicException('Transaction pooling requires a nonempty rls_search_path list.');
+        }
+
+        foreach ($schemas as $schema) {
+            if (! is_string($schema) || str_starts_with($schema, 'pg_') || $schema === 'information_schema') {
+                throw new LogicException('Invalid transaction pooling search_path schema.');
+            }
+            SqlNames::identifier($schema);
+        }
+
+        if (count(array_unique($schemas, SORT_STRING)) !== count($schemas)) {
+            throw new LogicException('Duplicate transaction pooling search_path schemas.');
+        }
+
+        return $schemas;
     }
 
     /** @return list<string> */

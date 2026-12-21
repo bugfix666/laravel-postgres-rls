@@ -22,9 +22,9 @@ final class RlsContextTest extends TestCase
         $connection = $this->createMock(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
-        $this->mockScopePdo($connection);
-        $connection->expects(self::once())->method('selectOne')
-            ->with('select set_config(?, ?, true)', ['example.tenant_id', 'tenant'], false);
+        $statement = $this->mockScopePdo($connection);
+        $statement->expects(self::once())->method('execute')
+            ->with(['example.tenant_id', 'tenant'])->willReturn(true);
         (new RlsContext($connection))->setLocal('example.tenant_id', 'tenant');
     }
 
@@ -85,7 +85,7 @@ final class RlsContextTest extends TestCase
     public function test_scope_rolls_back_leaked_transaction_and_clears_on_exception(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $level = 0;
         $connection->method('transactionLevel')->willReturnCallback(static function () use (&$level): int {
@@ -95,10 +95,10 @@ final class RlsContextTest extends TestCase
             $level--;
         });
         $calls = [];
-        $connection->expects(self::exactly(3))->method('selectOne')->willReturnCallback(static function ($sql, $bindings, $read) use (&$calls) {
-            $calls[] = [$sql, $bindings, $read];
+        $statement->expects(self::exactly(3))->method('execute')->willReturnCallback(static function (array $bindings) use (&$calls): bool {
+            $calls[] = $bindings;
 
-            return null;
+            return true;
         });
         $context = new RlsContext($connection);
         try {
@@ -113,19 +113,19 @@ final class RlsContextTest extends TestCase
         }
         self::assertSame(0, $level);
         self::assertSame([
-            ['select set_config(?, ?, false)', ['example.tenant_id', ''], false],
-            ['select set_config(?, ?, false)', ['example.tenant_id', 'tenant-a'], false],
-            ['select set_config(?, ?, false)', ['example.tenant_id', ''], false],
+            ['example.tenant_id', ''],
+            ['example.tenant_id', 'tenant-a'],
+            ['example.tenant_id', ''],
         ], $calls);
     }
 
     public function test_cleanup_failure_disconnects_and_does_not_run_callback(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
-        $connection->expects(self::once())->method('selectOne')->willThrowException(new RuntimeException('connection failed'));
+        $statement->expects(self::once())->method('execute')->willThrowException(new RuntimeException('connection failed'));
         $connection->expects(self::once())->method('disconnect');
         $context = new RlsContext($connection);
         $this->expectExceptionMessage('connection failed');
@@ -149,17 +149,17 @@ final class RlsContextTest extends TestCase
         $connection = $this->createMock(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $calls = [];
-        $connection->expects(self::exactly(2))->method('selectOne')->willReturnCallback(static function ($sql, $bindings, $read) use (&$calls) {
-            $calls[] = [$sql, $bindings, $read];
+        $statement->expects(self::exactly(2))->method('execute')->willReturnCallback(static function (array $bindings) use (&$calls): bool {
+            $calls[] = $bindings;
 
-            return null;
+            return true;
         });
         (new RlsContext($connection))->clear(['example.tenant_id']);
         self::assertSame([
-            ['select set_config(?, ?, false)', ['example.tenant_id', ''], false],
-            ['select set_config(?, ?, true)', ['example.tenant_id', ''], false],
+            ['example.tenant_id', ''],
+            ['example.tenant_id', ''],
         ], $calls);
     }
 
@@ -176,10 +176,10 @@ final class RlsContextTest extends TestCase
     public function test_overlapping_scopes_on_same_connection_are_rejected_across_instances(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
-        $connection->expects(self::exactly(2))->method('selectOne');
+        $statement->expects(self::exactly(2))->method('execute')->willReturn(true);
         $first = new RlsContext($connection);
         $second = new RlsContext($connection);
         $this->expectExceptionMessage('Overlapping RLS session scopes');
@@ -189,16 +189,16 @@ final class RlsContextTest extends TestCase
     public function test_exit_cleanup_failure_disconnects_and_releases_scope_guard(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
         $fail = false;
-        $connection->expects(self::exactly(4))->method('selectOne')->willReturnCallback(static function () use (&$fail) {
+        $statement->expects(self::exactly(4))->method('execute')->willReturnCallback(static function () use (&$fail): bool {
             if ($fail) {
                 throw new RuntimeException('exit cleanup failed');
             }
 
-            return null;
+            return true;
         });
         $connection->expects(self::once())->method('disconnect');
         $context = new RlsContext($connection);
@@ -219,12 +219,9 @@ final class RlsContextTest extends TestCase
         $connection = $this->createMock(GuardedPostgresConnection::class);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(1);
-        $this->mockScopePdo($connection);
-        $connection->expects(self::once())->method('selectOne')->with(
-            'select set_config(?, ?, true), set_config(?, ?, true)',
-            ['example.tenant_id', 'tenant', 'example.actor_id', 'actor'],
-            false,
-        );
+        $statement = $this->mockScopePdo($connection);
+        $statement->expects(self::once())->method('execute')
+            ->with(['example.tenant_id', 'tenant', 'example.actor_id', 'actor'])->willReturn(true);
         $context = new RlsContext($connection);
         $context->setManyLocal(['example.tenant_id' => 'tenant', 'example.actor_id' => 'actor']);
         $this->expectException(InvalidArgumentException::class);
@@ -234,10 +231,10 @@ final class RlsContextTest extends TestCase
     public function test_scope_disallows_undeclared_settings_across_context_instances(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
-        $connection->expects(self::exactly(2))->method('selectOne')->with('select set_config(?, ?, false)', ['example.tenant_id', ''], false);
+        $statement->expects(self::exactly(2))->method('execute')->with(['example.tenant_id', ''])->willReturn(true);
         $context = new RlsContext($connection);
         $this->expectExceptionMessage('not declared');
         $context->runIsolatedSession(['example.tenant_id'], static function () use ($connection): void {
@@ -278,7 +275,6 @@ final class RlsContextTest extends TestCase
         $connection->method('getRawPdo')->willReturnCallback(static function () use (&$current): PDO {
             return $current;
         });
-        $connection->expects(self::once())->method('selectOne');
         $connection->expects(self::once())->method('disconnect');
         $replacement = $this->createStub(PDO::class);
         $this->expectExceptionMessage('writer connection changed');
@@ -302,8 +298,12 @@ final class RlsContextTest extends TestCase
             $connection->method('getRawPdo')->willReturn($pdo);
             $connection->method('transactionLevel')->willReturn(0);
         }
-        $first->expects(self::exactly(2))->method('selectOne');
-        $second->expects(self::never())->method('selectOne');
+        $firstPdoStatement = $this->createMock(\PDOStatement::class);
+        $first->method('getRawPdo')->willReturn($pdo);
+        $first->method('getPdo')->willReturn($pdo);
+        $pdo->method('prepare')->willReturn($firstPdoStatement);
+        $firstPdoStatement->expects(self::exactly(2))->method('execute')->willReturn(true);
+        $firstPdoStatement->method('closeCursor')->willReturn(true);
         $this->expectExceptionMessage('same writer PDO');
         (new RlsContext($first))->runIsolatedSession(['example.tenant_id'], static fn () => (new RlsContext($second))->runIsolatedSession(['example.tenant_id'], static fn () => null));
     }
@@ -324,8 +324,9 @@ final class RlsContextTest extends TestCase
     public function test_transaction_helper_rolls_back_leaked_nested_transaction_instead_of_committing(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $statement->expects(self::exactly(3))->method('execute')->willReturn(true);
         $level = 0;
         $connection->method('transactionLevel')->willReturnCallback(static function () use (&$level): int {
             return $level;
@@ -337,7 +338,6 @@ final class RlsContextTest extends TestCase
         $connection->expects(self::exactly(2))->method('rollBack')->willReturnCallback(static function () use (&$level): void {
             $level--;
         });
-        $connection->expects(self::exactly(3))->method('selectOne');
         try {
             (new RlsContext($connection))->transaction(['example.tenant_id' => 'a'], static function () use (&$level): int {
                 $level++;
@@ -354,8 +354,9 @@ final class RlsContextTest extends TestCase
     public function test_successful_session_callback_with_leaked_transaction_is_not_success(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
+        $statement->expects(self::exactly(2))->method('execute')->willReturn(true);
         $level = 0;
         $connection->method('transactionLevel')->willReturnCallback(static function () use (&$level): int {
             return $level;
@@ -363,7 +364,6 @@ final class RlsContextTest extends TestCase
         $connection->expects(self::once())->method('rollBack')->willReturnCallback(static function () use (&$level): void {
             $level--;
         });
-        $connection->expects(self::exactly(2))->method('selectOne');
         try {
             (new RlsContext($connection))->runIsolatedSession(['example.tenant_id'], static function () use (&$level): int {
                 $level++;
@@ -403,10 +403,10 @@ final class RlsContextTest extends TestCase
     public function test_resolver_is_not_called_inside_existing_session_scope(): void
     {
         $connection = $this->createMock(GuardedPostgresConnection::class);
-        $this->mockScopePdo($connection);
+        $statement = $this->mockScopePdo($connection);
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
-        $connection->expects(self::exactly(2))->method('selectOne');
+        $statement->expects(self::exactly(2))->method('execute')->willReturn(true);
         $context = new RlsContext($connection);
         $this->expectExceptionMessage('Overlapping RLS session scopes');
         $context->runIsolatedSession(['example.tenant_id'], static fn () => $context->transactionFor(
@@ -442,13 +442,36 @@ final class RlsContextTest extends TestCase
         (new RlsContext($connection))->transaction(['example.tenant_id' => 'tenant'], static fn () => self::fail('Unsafe scope executed.'));
     }
 
-    private function mockScopePdo(Connection&MockObject $connection): void
+    private function mockScopePdo(Connection&MockObject $connection): \PHPUnit\Framework\MockObject\MockObject
     {
-        $pdo = $this->createStub(PDO::class);
+        $pdo = $this->createMock(PDO::class);
+        $statement = $this->createMock(\PDOStatement::class);
+        $stateStatement = $this->createMock(\PDOStatement::class);
+        $marker = null;
         $pdo->method('getAttribute')->willReturn(false);
-        $pdo->method('exec')->willReturn(0);
+        $pdo->method('exec')->willReturnCallback(static function (string $sql) use (&$marker): int {
+            if (preg_match("/scope_token', '([a-f0-9]{64})', true/", $sql, $matches) === 1) {
+                $marker = $matches[1];
+            }
+
+            return 0;
+        });
         $pdo->method('inTransaction')->willReturnCallback(static fn (): bool => $connection->transactionLevel() > 0);
+        $pdo->method('prepare')->willReturn($statement);
+        $pdo->method('query')->willReturn($stateStatement);
+        $stateStatement->method('fetch')->willReturnCallback(static fn (): array => [
+            'marker' => $marker,
+            'same_role' => 1,
+            'row_security_on' => 1,
+            'no_temp_schema' => 1,
+            'no_temp_privilege' => 1,
+        ]);
+        $statement->method('execute')->willReturn(true);
+        $statement->method('closeCursor')->willReturn(true);
+        $stateStatement->method('closeCursor')->willReturn(true);
         $connection->method('getPdo')->willReturn($pdo);
         $connection->method('getRawPdo')->willReturn($pdo);
+
+        return $statement;
     }
 }

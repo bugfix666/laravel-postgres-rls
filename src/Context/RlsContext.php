@@ -13,6 +13,7 @@ use Closure;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use LogicException;
+use PDO;
 use SensitiveParameter;
 use Throwable;
 
@@ -173,6 +174,26 @@ final class RlsContext implements RlsContextContract
                 throw new LogicException('Transaction pool contains residual RLS settings.');
             }
         }
+
+        if (! $this->connection instanceof GuardedPostgresConnection) {
+            throw new LogicException('Transaction pooling requires GuardedPostgresConnection.');
+        }
+        $expectedSearchPath = json_encode($this->connection->poolingSearchPath(), JSON_THROW_ON_ERROR);
+        $state = $this->connection->selectOne(<<<'SQL'
+            SELECT (current_user = session_user)::int AS same_role,
+                   (pg_catalog.current_setting('row_security') = 'on')::int AS row_security_on,
+                   (pg_catalog.pg_my_temp_schema() = 0)::int AS no_temp_schema,
+                   (NOT pg_catalog.has_database_privilege(current_user, current_database(), 'TEMPORARY'))::int AS no_temp_privilege,
+                   pg_catalog.array_to_json(pg_catalog.current_schemas(false))::text AS search_path
+            SQL, [], false);
+        if ($state === null
+            || (int) $state->same_role !== 1
+            || (int) $state->row_security_on !== 1
+            || (int) $state->no_temp_schema !== 1
+            || (int) $state->no_temp_privilege !== 1
+            || $state->search_path !== $expectedSearchPath) {
+            throw new LogicException('Transaction pool backend session state is not clean (including search_path).');
+        }
     }
 
     private function transactionPooling(): bool
@@ -223,14 +244,35 @@ final class RlsContext implements RlsContextContract
         if ($settings === []) {
             return;
         }
-        $expression = $local ? 'set_config(?, ?, true)' : 'set_config(?, ?, false)';
+        if (! $this->connection instanceof GuardedPostgresConnection) {
+            throw new LogicException('RLS context requires GuardedPostgresConnection.');
+        }
+
+        $pdo = $this->connection->getRawPdo();
+        if (! $pdo instanceof PDO) {
+            throw new LogicException('RLS context requires a live writer PDO.');
+        }
+
+        // These values are authorization claims. Execute them directly on the pinned
+        // writer so they never enter Laravel QueryExecuted events, query logs or Telescope.
+        // Keep the same query-boundary checks used by ordinary Laravel SQL.
+        $this->connection->assertRlsExecutionBoundary();
+        $expression = $local ? 'pg_catalog.set_config(?, ?, true)' : 'pg_catalog.set_config(?, ?, false)';
         $bindings = [];
         foreach ($settings as $name => $value) {
             $bindings[] = $name;
             $bindings[] = $value;
         }
-        // A single PostgreSQL statement: no partially applied batch on SQL failure.
-        $this->connection->selectOne('select '.implode(', ', array_fill(0, count($settings), $expression)), $bindings, false);
+        $statement = $pdo->prepare('SELECT '.implode(', ', array_fill(0, count($settings), $expression)));
+        if ($statement === false || ! $statement->execute($bindings)) {
+            throw new LogicException('PostgreSQL rejected the RLS context update.');
+        }
+        // SELECT set_config() returns rows. Drain the result before any subsequent
+        // query on the same PDO connection.
+        if (! $statement->closeCursor()) {
+            throw new LogicException('Could not release the PostgreSQL RLS context statement.');
+        }
+        $this->connection->assertRlsExecutionBoundary();
         $this->guard->assertPinnedConnection();
     }
 

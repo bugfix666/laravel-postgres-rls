@@ -91,15 +91,10 @@ final class RlsBlueprint extends Blueprint
         if ($this->connection->getDriverName() !== 'pgsql') {
             throw new LogicException('RLS Blueprint requires PostgreSQL.');
         }
-        $parts = explode('.', $this->getTable());
-        if (count($parts) > 2) {
-            throw new LogicException('Expected table or schema.table.');
+        try {
+            return SqlNames::withTablePrefix($this->getTable(), $this->connection->getTablePrefix());
+        } catch (\InvalidArgumentException $error) {
+            throw new LogicException('Invalid RLS Blueprint table identifier.', previous: $error);
         }
-        $last = array_key_last($parts);
-        $parts[$last] = $this->connection->getTablePrefix().$parts[$last];
-        $table = implode('.', $parts);
-        SqlNames::table($table);
-
-        return $table;
     }
 }

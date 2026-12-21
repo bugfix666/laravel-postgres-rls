@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0 — unpublished candidate, full-package security review
+
+- Resolve PHPStan findings without ignored-error baselines or reduced analysis strictness; use the actual Laravel `Fluent` and application configuration APIs.
+- Preserve live-writer validation for broken connection doubles; replace unused event mocks with stubs so PHPUnit notices remain fatal without producing false positives.
+- Apply Laravel table prefixes consistently across Blueprint DDL, direct schema helpers and catalog audit; reject invalid logical identifiers before prefixing.
+- Harden runtime catalog checks for `PUBLIC` grants, all non-system schema CREATE privileges, database TEMPORARY, column-level REFERENCES and PostgreSQL 17+ MAINTAIN. Keep catalog policy normalization aligned with PostgreSQL's implicit predicate rules.
+- Execute identity GUC writes directly on the pinned PDO to keep authorization claims out of Laravel query events and logs; validate role, row-security, temporary-schema and transaction ownership state at guarded boundaries.
+- Require and enforce an exact `rls_search_path` contract for transaction pooling, detecting backend search-path contamination between PgBouncer clients.
+- Add standalone and native regression coverage for schema prefixes, role grants, pooled backend contamination and query-boundary failures. Native PHPUnit/PostgreSQL/PgBouncer acceptance remains required before release.
+
 ## 0.1.0 — unpublished candidate, acceptance regression fix
 
 - Reject local setting writes when Laravel reports an active transaction without a live physical writer. Explicitly initialize transaction depth in the persistent/disconnected unit fixtures; verify no SQL or callback execution. Add missing-writer and mismatched-transaction regressions. Native acceptance must be rerun.

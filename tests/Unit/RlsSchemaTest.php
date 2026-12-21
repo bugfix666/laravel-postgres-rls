@@ -28,12 +28,32 @@ final class RlsSchemaTest extends TestCase
         $schema = new RlsSchema($connection);
         $schema->enable('public.records');
         $schema->createTenantPolicy('public.records', 'tenant_policy', 'tenant_id', 'example.tenant_id');
-        $predicate = '"tenant_id" = NULLIF(current_setting(\'example.tenant_id\', true), \'\')::uuid';
+        $predicate = '"tenant_id" = NULLIF(pg_catalog.current_setting(\'example.tenant_id\', true), \'\')::uuid';
         self::assertSame([
             'ALTER TABLE "public"."records" ENABLE ROW LEVEL SECURITY',
             'ALTER TABLE "public"."records" FORCE ROW LEVEL SECURITY',
             'CREATE POLICY "tenant_policy" ON "public"."records" FOR ALL USING ('.$predicate.') WITH CHECK ('.$predicate.')',
         ], $sql);
+    }
+
+    public function test_direct_schema_api_applies_laravel_table_prefix_once(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('app_');
+        $statements = [];
+        $connection->expects(self::exactly(3))->method('statement')->willReturnCallback(static function (string $sql) use (&$statements): bool {
+            $statements[] = $sql;
+
+            return true;
+        });
+        (new RlsSchema($connection))->protectTenantTable('public.records', 'tenant', 'tenant_id', 'example.tenant_id');
+        $predicate = "\"tenant_id\" = NULLIF(pg_catalog.current_setting('example.tenant_id', true), '')::uuid";
+        self::assertSame([
+            'ALTER TABLE "public"."app_records" ENABLE ROW LEVEL SECURITY',
+            'ALTER TABLE "public"."app_records" FORCE ROW LEVEL SECURITY',
+            'CREATE POLICY "tenant" ON "public"."app_records" FOR ALL USING ('.$predicate.') WITH CHECK ('.$predicate.')',
+        ], $statements);
     }
 
     public function test_explicit_role_and_command_specific_policy(): void

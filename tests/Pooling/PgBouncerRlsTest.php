@@ -43,7 +43,7 @@ final class PgBouncerRlsTest extends TestCase
 
             return $pdo;
         };
-        $config = ['driver' => 'pgsql', 'rls_pooling' => 'transaction', 'rls_settings' => ['rls_test.tenant_id']];
+        $config = ['driver' => 'pgsql', 'rls_pooling' => 'transaction', 'rls_settings' => ['rls_test.tenant_id'], 'rls_search_path' => ['public']];
         $a = new GuardedPostgresConnection($newPoolPdo(), $database, '', $config);
         $b = new GuardedPostgresConnection($newPoolPdo(), $database, '', $config);
         $contextA = new RlsContext($a);
@@ -54,7 +54,7 @@ final class PgBouncerRlsTest extends TestCase
             $owner->exec("INSERT INTO $table VALUES (1,'a'),(2,'b')");
             $owner->exec("ALTER TABLE $table ENABLE ROW LEVEL SECURITY");
             $owner->exec("ALTER TABLE $table FORCE ROW LEVEL SECURITY");
-            $owner->exec("CREATE POLICY tenant ON $table USING (tenant_id = nullif(current_setting('rls_test.tenant_id', true), '')) WITH CHECK (tenant_id = nullif(current_setting('rls_test.tenant_id', true), ''))");
+            $owner->exec("CREATE POLICY tenant ON $table USING (tenant_id = nullif(pg_catalog.current_setting('rls_test.tenant_id', true), '')) WITH CHECK (tenant_id = nullif(pg_catalog.current_setting('rls_test.tenant_id', true), ''))");
             $owner->exec("GRANT SELECT, INSERT, UPDATE, DELETE ON $table TO \"$appUser\"");
             $run = static function (GuardedPostgresConnection $connection, RlsContext $context, string $tenant) use ($table, $database, $appUser): int {
                 return $context->transaction(['rls_test.tenant_id' => $tenant], static function () use ($connection, $tenant, $table, $database, $appUser): int {
@@ -100,6 +100,36 @@ final class PgBouncerRlsTest extends TestCase
                 // Test-only cleanup, never part of managed transaction pooling API.
                 $rogue->exec("SELECT set_config('rls_test.tenant_id', '', false)");
             }
+
+            // Transaction pooling does not reset arbitrary session SET state. The
+            // next managed transaction must reject row_security=off instead of
+            // executing tenant queries on a contaminated backend.
+            $rogue->exec('SET row_security TO off');
+            try {
+                try {
+                    $run($a, $contextA, 'a');
+                    self::fail('Backend with row_security=off was accepted.');
+                } catch (LogicException $error) {
+                    self::assertStringContainsString('backend session state is not clean', $error->getMessage());
+                }
+            } finally {
+                $rogue->exec('SET row_security TO on');
+            }
+
+            // search_path is session state too; a backend reused by transaction
+            // pooling must not resolve unqualified names in a previous client's schema.
+            $rogue->exec('SET search_path TO rls_missing_schema');
+            try {
+                try {
+                    $run($a, $contextA, 'a');
+                    self::fail('Backend with an unexpected search_path was accepted.');
+                } catch (LogicException $error) {
+                    self::assertStringContainsString('including search_path', $error->getMessage());
+                }
+            } finally {
+                $rogue->exec('SET search_path TO public');
+            }
+
             self::assertSame($pid, $run($b, $contextB, 'b'));
         } finally {
             $a->disconnect();

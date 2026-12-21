@@ -17,6 +17,8 @@ namespace Illuminate\Database {
 
         public ?string $residual = null;
 
+        public string $searchPath = '["public"]';
+
         public function getConfig($key = null): mixed
         {
             return $this->config[$key] ?? null;
@@ -62,7 +64,7 @@ namespace Illuminate\Database {
             return $this->pdo;
         }
 
-        public function getPdo(): \PDO
+        public function getPdo()
         {
             return $this->pdo;
         }
@@ -89,6 +91,15 @@ namespace Illuminate\Database {
                 $this->queries[] = [$query, $bindings, $this->level];
                 if (str_contains($query, 'nullif(pg_catalog.current_setting')) {
                     return (object) ['value' => $this->residual];
+                }
+                if (str_contains($query, 'same_role')) {
+                    return (object) [
+                        'same_role' => 1,
+                        'row_security_on' => 1,
+                        'no_temp_schema' => 1,
+                        'no_temp_privilege' => 1,
+                        'search_path' => $this->searchPath,
+                    ];
                 }
 
                 return (object) ['ok' => true];
@@ -169,11 +180,26 @@ namespace {
     });
     final class MarkerStatement extends PDOStatement
     {
-        public function __construct(private mixed $value) {}
+        public function __construct(private array $row = []) {}
+
+        public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+        {
+            return $this->row;
+        }
 
         public function fetchColumn(int $column = 0): mixed
         {
-            return $this->value;
+            return array_values($this->row)[$column] ?? false;
+        }
+
+        public function execute(?array $params = null): bool
+        {
+            return true;
+        }
+
+        public function closeCursor(): bool
+        {
+            return true;
         }
     }
     final class MemoryPdo extends PDO
@@ -181,6 +207,8 @@ namespace {
         public bool $active = false;
 
         public ?string $marker = null;
+
+        public string $searchPath = '["public"]';
 
         public function __construct() {}
 
@@ -227,7 +255,19 @@ namespace {
 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
-            return new MarkerStatement($this->marker);
+            return new MarkerStatement([
+                'marker' => $this->marker,
+                'same_role' => 1,
+                'row_security_on' => 1,
+                'no_temp_schema' => 1,
+                'no_temp_privilege' => 1,
+                'search_path' => $this->searchPath,
+            ]);
+        }
+
+        public function prepare(string $query, array $options = []): PDOStatement|false
+        {
+            return new MarkerStatement;
         }
     }
     $count = 0;
@@ -376,7 +416,7 @@ namespace {
     rejects(fn () => (new RlsContext($mismatch))->clear(['test.tenant']), 'transaction states disagree');
     check($mismatch->executed === 0, 'mismatched transaction performs no SQL');
     $pool = new GuardedPostgresConnection(new MemoryPdo);
-    $pool->config = ['rls_pooling' => 'transaction', 'rls_settings' => ['test.tenant', 'test.actor']];
+    $pool->config = ['rls_pooling' => 'transaction', 'rls_settings' => ['test.tenant', 'test.actor'], 'rls_search_path' => ['public']];
     $pooledContext = new RlsContext($pool);
     $claims = ['test.actor' => 'user', 'test.tenant' => 'a'];
     rejects(fn () => $pool->selectOne('SELECT protected'), 'explicit RLS transaction');
@@ -396,12 +436,16 @@ namespace {
     }), 'pooled owned transaction');
     check($pool->level === 0, 'pooled commit closed');
     foreach ($pool->queries as [$query, $bindings, $level]) {
-        check($level > 0 && ! str_contains($query, 'false)'), 'no session GUC or outside SQL');
+        check($level > 0 && ! str_contains($query, 'set_config('), 'no session GUC or outside SQL');
     }
     $pool->residual = 'unexpected';
     rejects(fn () => $pooledContext->transaction($claims, fn () => throw new RuntimeException('called')), 'residual');
     check($pool->level === 0, 'contaminated transaction rolled back');
     $pool->residual = null;
+    $pool->searchPath = '[]';
+    rejects(fn () => $pooledContext->transaction($claims, fn () => throw new RuntimeException('called')), 'search_path');
+    check($pool->level === 0, 'unexpected pooled search_path rolled back');
+    $pool->searchPath = '["public"]';
     rejects(fn () => $pooledContext->transaction($claims, function () use ($pool): void {
         $pool->pdo->commit();
         $pool->pdo->beginTransaction();
@@ -409,9 +453,19 @@ namespace {
     }), 'marker changed');
     check($pool->level === 0, 'replaced pooled transaction rolled back');
     check($pooledContext->transaction($claims, fn () => 10) === 10, 'next pooled transaction succeeds');
+    rejects(fn () => $pooledContext->transaction($claims, function () use ($pool): void {
+        $pool->pdo->searchPath = '[]';
+    }), 'search_path state changed');
+    $pool->pdo->searchPath = '["public"]';
+    check($pooledContext->transaction($claims, fn () => 11) === 11, 'pool succeeds after search_path restoration');
     $pool->config['rls_settings'] = ['test.tenant', 'test.tenant'];
     rejects(fn () => $pooledContext->transaction($settings, fn () => null), 'Duplicate');
     $pool->config['rls_settings'] = ['test.tenant', 'test.actor'];
+    $pool->config['rls_search_path'] = ['public', 'public'];
+    rejects(fn () => $pool->poolingSearchPath(), 'Duplicate');
+    $pool->config['rls_search_path'] = ['pg_catalog'];
+    rejects(fn () => $pool->poolingSearchPath(), 'Invalid');
+    $pool->config['rls_search_path'] = ['public'];
     foreach (['isolation_level', 'timezone', 'search_path', 'schema', 'synchronous_commit', 'server_options'] as $key) {
         $pool->config[$key] = 'unsafe-session-config';
         rejects(fn () => $pooledContext->transaction($claims, fn () => null), 'forbidden in transaction pooling');

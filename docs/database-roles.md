@@ -16,13 +16,14 @@ Connect to `example` as an administrator. The following assumes a new dedicated 
 
 ```sql
 REVOKE CREATE ON DATABASE example FROM PUBLIC;
+REVOKE TEMPORARY ON DATABASE example FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE example TO app_runtime;
 GRANT USAGE ON SCHEMA public TO app_runtime;
 GRANT USAGE, CREATE ON SCHEMA public TO app_migrator;
 ```
 
-Run migrations as `app_migrator`. Within a migration grant the exact runtime operations on each table after policy creation. For sequences used by inserts, grant only the needed sequence rights separately. Review default privileges, PUBLIC grants, role memberships, ownership and any security-definer functions or views. Do not grant the runtime role membership in the migrator or admin role. `NOINHERIT` alone does not prevent `SET ROLE` to a granted role. The package audit intentionally treats reachable memberships conservatively.
+Run migrations as `app_migrator`. Within a migration grant the exact runtime operations on each table after policy creation. For sequences used by inserts, grant only the needed sequence rights separately. Review default privileges, PUBLIC grants, role memberships, ownership and any security-definer functions or views. Do not grant the runtime role membership in the migrator or admin role. `NOINHERIT` alone does not prevent `SET ROLE` to a granted role. The package audit intentionally treats reachable memberships conservatively. The runtime role must not have `TEMPORARY` on the database (including through `PUBLIC`): a temp schema is searched before ordinary schemas and can shadow unqualified table names. The package checks this before and during managed RLS scopes.
 
 If workers need different data access (e.g. an outbox), create separate least-privilege worker credentials and reviewed operation-specific policies. Never give a generic worker `BYPASSRLS`. Run the runtime catalog audit against the relevant policy inventory for each role; the full application inventory may not be applicable to a restricted worker. Do not assume a PASS under the migrator proves runtime behavior.
 
@@ -40,6 +41,7 @@ Connect to `rls_test_package` as its administrator:
 
 ```sql
 REVOKE CREATE ON DATABASE rls_test_package FROM PUBLIC;
+REVOKE TEMPORARY ON DATABASE rls_test_package FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE rls_test_package TO rls_test_app;
 GRANT USAGE ON SCHEMA public TO rls_test_app;

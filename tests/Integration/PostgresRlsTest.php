@@ -74,6 +74,50 @@ final class PostgresRlsTest extends TestCase
             $audit = new RlsStatus($app);
             $report = $audit->inspect('public', [$table => ['tenant_policy']]);
             self::assertNotContains(false, array_column($report['checks'], 'passed'));
+
+            // Column-level REFERENCES is not reported by has_table_privilege();
+            // the audit must also inspect has_any_column_privilege().
+            $owner->statement('GRANT REFERENCES (tenant_id) ON '.$table.' TO "'.$role.'"');
+            try {
+                $report = $audit->inspect('public', [$table => ['tenant_policy']]);
+                self::assertFalse(array_column($report['checks'], 'passed', 'check')['public.'.$table.' no reachable TRUNCATE/REFERENCES/TRIGGER/MAINTAIN grant']);
+            } finally {
+                $owner->statement('REVOKE REFERENCES (tenant_id) ON '.$table.' FROM "'.$role.'"');
+            }
+
+            // PUBLIC grants are not members of pg_roles; effective privilege checks
+            // for current_user must nevertheless detect them.
+            $owner->statement('GRANT CREATE ON SCHEMA public TO PUBLIC');
+            try {
+                $report = $audit->inspect('public', [$table => ['tenant_policy']]);
+                self::assertFalse(array_column($report['checks'], 'passed', 'check')['No dangerous role attributes, memberships or effective database/schema grants']);
+            } finally {
+                $owner->statement('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+            }
+
+            // A runtime role must not have CREATE in any user schema, even when
+            // that schema is not currently in search_path or is not the audited schema.
+            $writableSchema = 'rls_writable_'.bin2hex(random_bytes(4));
+            $owner->statement('CREATE SCHEMA "'.$writableSchema.'"');
+            try {
+                $owner->statement('GRANT CREATE ON SCHEMA "'.$writableSchema.'" TO "'.$role.'"');
+                $app->statement('SET search_path TO pg_catalog');
+                $report = $audit->inspect('public', [$table => ['tenant_policy']]);
+                self::assertFalse(array_column($report['checks'], 'passed', 'check')['No dangerous role attributes, memberships or effective database/schema grants']);
+            } finally {
+                $app->statement('SET search_path TO public');
+                $owner->statement('REVOKE CREATE ON SCHEMA "'.$writableSchema.'" FROM "'.$role.'"');
+                $owner->statement('DROP SCHEMA "'.$writableSchema.'"');
+            }
+
+            $owner->statement('GRANT TEMPORARY ON DATABASE "'.$database.'" TO PUBLIC');
+            try {
+                $report = $audit->inspect('public', [$table => ['tenant_policy']]);
+                self::assertFalse(array_column($report['checks'], 'passed', 'check')['Runtime has no TEMPORARY database privilege']);
+            } finally {
+                $owner->statement('REVOKE TEMPORARY ON DATABASE "'.$database.'" FROM PUBLIC');
+            }
+
             $ownerReport = (new RlsStatus($owner))->inspect('public', [$table => ['tenant_policy']]);
             self::assertContains(false, array_column($ownerReport['checks'], 'passed'));
             $owner->statement('CREATE POLICY unexpected_policy ON '.$table.' AS RESTRICTIVE USING (true) WITH CHECK (true)');

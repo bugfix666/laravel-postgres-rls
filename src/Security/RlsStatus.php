@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bugfix666\LaravelPostgresRls\Security;
 
+use Bugfix666\LaravelPostgresRls\Connection\GuardedPostgresConnection;
 use Bugfix666\LaravelPostgresRls\Schema\SqlNames;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
@@ -31,6 +32,9 @@ final readonly class RlsStatus
         if ($this->connection->getDriverName() !== 'pgsql') {
             throw new LogicException('PostgreSQL is required for RLS status.');
         }
+        if ($this->connection instanceof GuardedPostgresConnection && $this->connection->usesTransactionPooling()) {
+            throw new LogicException('RLS status requires a direct session-affine connection, not transaction pooling.');
+        }
         if ($this->connection->transactionLevel() !== 0) {
             throw new LogicException('Run RLS status outside an application transaction.');
         }
@@ -42,22 +46,51 @@ final readonly class RlsStatus
         if ($direct !== null && $direct !== $this->connection->getRawPdo()) {
             throw new LogicException('RLS status requires no separate direct connection.');
         }
-        // MEMBER deliberately over-approximates reachable roles, including memberships
-        // that are not currently inherited or SET-enabled (conservative audit).
+
+        // Keep logical names for configuration/baselines and use physical names for catalog lookup.
+        $physicalTables = [];
+        foreach (array_keys($tables) as $table) {
+            $physicalTables[$table] = SqlNames::withTablePrefix($table, $this->connection->getTablePrefix());
+        }
+
+        // MEMBER deliberately over-approximates all reachable memberships, including roles
+        // whose privileges are not currently inherited or SET-enabled. Effective privilege
+        // checks for current_user also include PUBLIC grants.
         $role = $this->connection->selectOne(<<<'SQL'
             SELECT current_user AS role_name, current_database() AS database_name,
                    (current_user = session_user)::int AS same_role,
-                   (current_setting('row_security') = 'on')::int AS row_security_on,
-                   (NOT EXISTS (
-                       SELECT 1 FROM pg_catalog.pg_roles r
-                       WHERE pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
-                         AND (r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
-                           OR r.rolname IN ('pg_read_all_data', 'pg_write_all_data', 'pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program')
-                           OR pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')
-                           OR pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))
-                   ))::int AS safe_roles,
-                   pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')::int AS schema_usage
-            FROM pg_catalog.pg_namespace n WHERE n.nspname = ?
+                   (pg_catalog.current_setting('row_security') = 'on')::int AS row_security_on,
+                   (
+                       NOT EXISTS (
+                           SELECT 1
+                           FROM pg_catalog.pg_roles r
+                           WHERE (r.rolname = current_user OR pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER'))
+                             AND (
+                                 r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
+                                 OR r.rolname IN ('pg_read_all_data', 'pg_write_all_data', 'pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program')
+                                 OR pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')
+                                 OR pg_catalog.has_database_privilege(r.oid, current_database(), 'TEMPORARY')
+                                 OR EXISTS (
+                                     SELECT 1
+                                     FROM pg_catalog.pg_namespace writable_schema
+                                     WHERE pg_catalog.left(writable_schema.nspname::text, 3) <> 'pg_'
+                                       AND pg_catalog.has_schema_privilege(r.oid, writable_schema.oid, 'CREATE')
+                                 )
+                             )
+                       )
+                       AND NOT pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE')
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM pg_catalog.pg_namespace writable_schema
+                           WHERE pg_catalog.left(writable_schema.nspname::text, 3) <> 'pg_'
+                             AND pg_catalog.has_schema_privilege(current_user, writable_schema.oid, 'CREATE')
+                       )
+                   )::int AS safe_roles,
+                   pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')::int AS schema_usage,
+                   (NOT pg_catalog.has_database_privilege(current_user, current_database(), 'TEMPORARY'))::int AS no_temp_privilege,
+                   (pg_catalog.pg_my_temp_schema() = 0)::int AS no_temp_schema
+            FROM pg_catalog.pg_namespace n
+            WHERE n.nspname = ?
             SQL, [$schema], false);
         if ($role === null) {
             throw new RuntimeException('Configured PostgreSQL schema was not found.');
@@ -68,40 +101,64 @@ final readonly class RlsStatus
         };
         $add('Current role equals login role', (int) $role->same_role === 1);
         $add('row_security is on', (int) $role->row_security_on === 1);
-        $add('No dangerous role attributes, memberships or database/schema CREATE', (int) $role->safe_roles === 1);
+        $add('No dangerous role attributes, memberships or effective database/schema grants', (int) $role->safe_roles === 1);
         $add('Runtime has schema USAGE', (int) $role->schema_usage === 1);
+        $add('Runtime has no TEMPORARY database privilege', (int) $role->no_temp_privilege === 1);
+        $add('Backend has no pre-existing temporary schema', (int) $role->no_temp_schema === 1);
+
         if ($completeSchema) {
             $inventory = $this->connection->select(<<<'SQL'
                 SELECT c.relname AS name
-                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = ? AND c.relkind IN ('r', 'p')
                   AND (c.relrowsecurity OR c.relforcerowsecurity)
                 ORDER BY c.relname
                 SQL, [$schema], false);
             $actualTables = array_map(static fn (object $row): string => (string) $row->name, $inventory);
-            $expectedTables = array_keys($tables);
+            $expectedTables = array_values($physicalTables);
             sort($actualTables, SORT_STRING);
             sort($expectedTables, SORT_STRING);
             $add($schema.' exact RLS table inventory', $actualTables === $expectedTables);
         }
+
         $inspector = new PolicyInspector($this->connection);
         foreach ($tables as $table => $expected) {
-            $qualified = $schema.'.'.$table;
+            $physicalTable = $physicalTables[$table];
+            $qualified = $schema.'.'.$physicalTable;
             if ($strictPolicies) {
-                $add($qualified.' full policy definitions configured', isset($definitions[$table]));
+                $add($schema.'.'.$table.' full policy definitions configured', isset($definitions[$table]));
             }
             $row = $this->connection->selectOne(<<<'SQL'
                 SELECT c.oid, c.relrowsecurity::int AS enabled, c.relforcerowsecurity::int AS forced,
                        (NOT pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'))::int AS not_owner,
-                       (NOT EXISTS (
-                           SELECT 1 FROM pg_catalog.pg_roles r
-                           WHERE pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
-                             AND (pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE')
-                               OR pg_catalog.has_table_privilege(r.oid, c.oid, 'TRIGGER'))
-                       ))::int AS safe_grants
-                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                       (
+                           NOT EXISTS (
+                               SELECT 1
+                               FROM pg_catalog.pg_roles r
+                               WHERE (r.rolname = current_user OR pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER'))
+                                 AND (
+                                     pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE')
+                                     OR pg_catalog.has_table_privilege(r.oid, c.oid, 'TRIGGER')
+                                     OR pg_catalog.has_table_privilege(r.oid, c.oid, 'REFERENCES')
+                                     OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES')
+                                     OR CASE WHEN pg_catalog.current_setting('server_version_num')::integer >= 170000
+                                         THEN pg_catalog.has_table_privilege(r.oid, c.oid, 'MAINTAIN') ELSE false END
+                                 )
+                           )
+                           AND NOT (
+                               pg_catalog.has_table_privilege(current_user, c.oid, 'TRUNCATE')
+                               OR pg_catalog.has_table_privilege(current_user, c.oid, 'TRIGGER')
+                               OR pg_catalog.has_table_privilege(current_user, c.oid, 'REFERENCES')
+                               OR pg_catalog.has_any_column_privilege(current_user, c.oid, 'REFERENCES')
+                               OR CASE WHEN pg_catalog.current_setting('server_version_num')::integer >= 170000
+                                   THEN pg_catalog.has_table_privilege(current_user, c.oid, 'MAINTAIN') ELSE false END
+                           )
+                       )::int AS safe_grants
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = ? AND c.relname = ? AND c.relkind IN ('r', 'p')
-                SQL, [$schema, $table], false);
+                SQL, [$schema, $physicalTable], false);
             $add($qualified.' exists as a table', $row !== null);
             if ($row === null) {
                 continue;
@@ -109,7 +166,7 @@ final readonly class RlsStatus
             $add($qualified.' ENABLE RLS', (int) $row->enabled === 1);
             $add($qualified.' FORCE RLS', (int) $row->forced === 1);
             $add($qualified.' runtime cannot own table via membership', (int) $row->not_owner === 1);
-            $add($qualified.' no reachable TRUNCATE/TRIGGER grant', (int) $row->safe_grants === 1);
+            $add($qualified.' no reachable TRUNCATE/REFERENCES/TRIGGER/MAINTAIN grant', (int) $row->safe_grants === 1);
             $inspector->inspect($qualified, $row->oid, $expected, $definitions[$table] ?? [], $add);
         }
 

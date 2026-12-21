@@ -20,14 +20,14 @@ final readonly class RlsSchema
     public function enable(string $table): void
     {
         $this->requirePostgres();
-        $this->executeAtomically(PolicySql::enable($table));
+        $this->executeAtomically(PolicySql::enable($this->physicalTable($table)));
     }
 
     /** Explicitly destructive security change; use only for reviewed migration down paths. */
     public function disable(string $table): void
     {
         $this->requirePostgres();
-        $this->executeAtomically(PolicySql::disable($table));
+        $this->executeAtomically(PolicySql::disable($this->physicalTable($table)));
     }
 
     public function createTenantPolicy(string $table, string $name, string $column, string $setting, string $type = 'uuid'): void
@@ -40,11 +40,14 @@ final readonly class RlsSchema
     public function protectTenantTable(string $table, string $name, string $column, string $setting, string $type = 'uuid'): void
     {
         $this->requirePostgres();
-        $this->connection->transaction(function () use ($table, $name, $column, $setting, $type): void {
-            foreach (PolicySql::enable($table) as $sql) {
+        $physicalTable = $this->physicalTable($table);
+        $predicate = SqlNames::identifier($column).' = '.self::settingExpression($setting, $type);
+
+        $this->connection->transaction(function () use ($physicalTable, $name, $predicate): void {
+            foreach (PolicySql::enable($physicalTable) as $sql) {
                 $this->execute($sql);
             }
-            $this->createTenantPolicy($table, $name, $column, $setting, $type);
+            $this->execute(PolicySql::create($physicalTable, $name, $predicate, $predicate));
         });
     }
 
@@ -64,20 +67,20 @@ final readonly class RlsSchema
         PolicyMode $mode = PolicyMode::Permissive,
     ): void {
         $this->requirePostgres();
-        $this->execute(PolicySql::create($table, $name, $using, $check, $command, $roles, $mode));
+        $this->execute(PolicySql::create($this->physicalTable($table), $name, $using, $check, $command, $roles, $mode));
     }
 
     /** @param list<string>|null $roles null preserves; [] means PUBLIC. */
     public function alterPolicy(string $table, string $name, ?string $using = null, ?string $check = null, ?array $roles = null): void
     {
         $this->requirePostgres();
-        $this->execute(PolicySql::alter($table, $name, $using, $check, $roles));
+        $this->execute(PolicySql::alter($this->physicalTable($table), $name, $using, $check, $roles));
     }
 
     public function dropPolicy(string $table, string $name): void
     {
         $this->requirePostgres();
-        $this->execute(PolicySql::drop($table, $name));
+        $this->execute(PolicySql::drop($this->physicalTable($table), $name));
     }
 
     /** @param list<string> $statements */
@@ -95,6 +98,11 @@ final readonly class RlsSchema
         if (! $this->connection->statement($sql)) {
             throw new RuntimeException('PostgreSQL RLS DDL did not complete successfully.');
         }
+    }
+
+    private function physicalTable(string $table): string
+    {
+        return SqlNames::withTablePrefix($table, $this->connection->getTablePrefix());
     }
 
     private function requirePostgres(): void

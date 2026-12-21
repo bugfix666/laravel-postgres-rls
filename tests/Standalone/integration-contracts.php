@@ -338,7 +338,7 @@ namespace {
     $db = new Connection;
     $builder = BlueprintIntegration::install(new PostgresBuilder);
     $blueprint = $builder->blueprint($db, 'public.records', fn (RlsBlueprint $b) => $b->protectTenant('tenant', 'tenant_id', 'test.tenant'));
-    $predicate = '"tenant_id" = NULLIF(current_setting(\'test.tenant\', true), \'\')::uuid';
+    $predicate = '"tenant_id" = NULLIF(pg_catalog.current_setting(\'test.tenant\', true), \'\')::uuid';
     $expected = ['CREATE TABLE native', 'ALTER TABLE "public"."prefix_records" ENABLE ROW LEVEL SECURITY', 'ALTER TABLE "public"."prefix_records" FORCE ROW LEVEL SECURITY', 'CREATE POLICY "tenant" ON "public"."prefix_records" FOR ALL USING ('.$predicate.') WITH CHECK ('.$predicate.')'];
     check($db->sql === [], 'declaration does not execute');
     check($blueprint->toSql() === $expected, 'native DDL then RLS DDL');
@@ -370,5 +370,7 @@ namespace {
     reject(fn () => $renamed->toSql());
     $db->driver = 'sqlite';
     reject(fn () => $builder->blueprint($db, 'records', fn (RlsBlueprint $b) => $b->enableRls()));
+    reject(fn () => \Bugfix666\LaravelPostgresRls\Schema\SqlNames::withTablePrefix('', 'app_'));
+    check(\Bugfix666\LaravelPostgresRls\Schema\SqlNames::withTablePrefix('public.records', 'app_') === 'public.app_records', 'prefix preserves schema and table');
     echo "$count architecture integration contract checks passed (test doubles only).\n";
 }

@@ -36,7 +36,7 @@ final class PolicySql
         if (! in_array($type, ['text', 'uuid', 'bigint', 'integer'], true)) {
             throw new InvalidArgumentException('Unsupported RLS setting type.');
         }
-        $expression = "NULLIF(current_setting('{$name}', true), '')";
+        $expression = "NULLIF(pg_catalog.current_setting('{$name}', true), '')";
 
         return $type === 'text' ? $expression : $expression.'::'.$type;
     }

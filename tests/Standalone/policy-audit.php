@@ -21,6 +21,11 @@ namespace Illuminate\Database {
             return 'pgsql';
         }
 
+        public function getTablePrefix(): string
+        {
+            return '';
+        }
+
         public function transactionLevel(): int
         {
             return $this->level;
@@ -49,7 +54,7 @@ namespace Illuminate\Database {
             $this->sql[] = [$sql, $bindings];
 
             return count($bindings) === 1
-                ? (object) ['role_name' => 'runtime', 'database_name' => 'fixture', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1]
+                ? (object) ['role_name' => 'runtime', 'database_name' => 'fixture', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1]
                 : (object) ['oid' => 1, 'enabled' => 1, 'forced' => 1, 'not_owner' => 1, 'safe_grants' => 1];
         }
 
@@ -165,6 +170,15 @@ namespace {
     rejects(fn () => $audit->inspect('public', ['records' => ['tenant', 'tenant']]));
     rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['roles' => ['PUBLIC', 'PUBLIC']])));
     rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['command' => 'INSERT'])));
+    // PostgreSQL catalog permits implicit predicates: ALL/UPDATE may omit WITH CHECK
+    // (USING is reused), while SELECT/DELETE must omit WITH CHECK and INSERT must omit USING.
+    check(PolicyDefinition::normalize(array_replace($expected, ['command' => 'UPDATE', 'check' => null]))['check'] === null, 'update may inherit USING for WITH CHECK');
+    check(PolicyDefinition::normalize(array_replace($expected, ['command' => 'ALL', 'using' => null, 'check' => null]))['using'] === null, 'ALL may use implicit permissive predicates');
+    check(PolicyDefinition::normalize(array_replace($expected, ['command' => 'SELECT', 'using' => null, 'check' => null]))['using'] === null, 'SELECT may omit USING');
+    check(PolicyDefinition::normalize(array_replace($expected, ['command' => 'INSERT', 'using' => null]))['check'] === 'true', 'INSERT permits only WITH CHECK');
+    rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['command' => 'INSERT', 'using' => 'true'])));
+    rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['command' => 'SELECT', 'check' => 'true'])));
+    rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['command' => 'DELETE', 'check' => 'true'])));
     check(count($db->sql) === $before, 'invalid configuration ran SQL');
     $schema = new RlsSchema($db);
     $schema->alterPolicy('public.records', 'tenant', using: 'false', roles: []);

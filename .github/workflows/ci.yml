@@ -136,6 +136,7 @@ jobs:
             -v app_user="$RLS_TEST_APP_USER" \
             -v database_name="$RLS_TEST_DATABASE" <<'SQL'
           REVOKE CREATE ON DATABASE :"database_name" FROM PUBLIC;
+          REVOKE TEMPORARY ON DATABASE :"database_name" FROM PUBLIC;
           REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
           GRANT CONNECT ON DATABASE :"database_name" TO :"app_user";

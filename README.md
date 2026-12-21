@@ -139,7 +139,7 @@ Configuration is Laravel cache-compatible. After editing it in a deployment, reb
 
 ### 1. Provision roles
 
-Create a separate migration/owner role and a runtime role that is not a superuser, cannot bypass RLS, cannot create roles/databases, has no table ownership or owner membership, and has only necessary grants. Do not use the database administrator account as the Laravel runtime connection. See the [SQL provisioning example](docs/database-roles.md).
+Create a separate migration/owner role and a runtime role that is not a superuser, cannot bypass RLS, cannot create roles/databases, has no table ownership or owner membership, has no database `TEMPORARY` privilege (including through `PUBLIC`), and has only necessary grants. A temporary schema is searched before ordinary schemas and can shadow unqualified table names; managed RLS scopes therefore reject temp privilege or an existing temp schema. Do not use the database administrator account as the Laravel runtime connection. See the [SQL provisioning example](docs/database-roles.md).
 
 ### 2. Create and protect a table in a migration
 
@@ -175,8 +175,8 @@ DB::transaction(function (): void {
 ALTER TABLE "public"."orders" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."orders" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "orders_tenant" ON "public"."orders" FOR ALL
-    USING ("tenant_id" = NULLIF(current_setting('myapp.tenant_id', true), '')::uuid)
-    WITH CHECK ("tenant_id" = NULLIF(current_setting('myapp.tenant_id', true), '')::uuid);
+    USING ("tenant_id" = NULLIF(pg_catalog.current_setting('myapp.tenant_id', true), '')::uuid)
+    WITH CHECK ("tenant_id" = NULLIF(pg_catalog.current_setting('myapp.tenant_id', true), '')::uuid);
 ```
 
 Missing or empty context is treated as `NULL` by this predicate; no rows match. Malformed UUID/integer values produce a database error rather than disabling the predicate. Policy expressions, not the package, determine which rows are visible. PostgreSQL privileges still apply; RLS does not grant access by itself.
@@ -382,10 +382,10 @@ Checks:
 
 | Category | Audit criteria |
 | --- | --- |
-| Role | Current role equals session/login role, `row_security` on, schema USAGE |
-| Privileges | No reachable superuser/BYPASSRLS/CREATEDB/CREATEROLE/replication roles or listed broad/server-access roles; no reachable database/schema CREATE |
+| Role | Current role equals session/login role, `row_security` on, schema USAGE, no database TEMPORARY privilege or existing temp schema |
+| Privileges | No reachable superuser/BYPASSRLS/CREATEDB/CREATEROLE/replication roles or listed broad/server-access roles; no effective database CREATE/TEMPORARY or CREATE on any non-system schema |
 | Tables | Exist as ordinary/partitioned tables; ENABLE and FORCE RLS; runtime cannot be owner or member of owner role |
-| Grants | No reachable TRUNCATE/TRIGGER privileges on checked tables |
+| Grants | No reachable TRUNCATE/REFERENCES/TRIGGER privileges, including column-level REFERENCES; MAINTAIN is also rejected on PostgreSQL 17+ |
 | Policies | At least one applicable permissive policy; exact expected policy names when configured (missing and unexpected names fail) |
 
 Illustrative CLI output (not a test result):
@@ -611,11 +611,12 @@ For a dedicated transaction-mode PgBouncer connection, set these keys in that La
 ```php
 'rls_pooling' => 'transaction',
 'rls_settings' => ['app.tenant_id', 'app.user_id'],
+'rls_search_path' => ['public'], // exact effective current_schemas(false) order
 'options' => [\Pdo\Pgsql::ATTR_DISABLE_PREPARES => true],
 ```
 
 Remove `search_path`, `schema`, `timezone`, `isolation_level`, `synchronous_commit`, and `server_options` from this connection; use reviewed role/database defaults. Use a dedicated pool and nonpersistent writer with no read/direct split. Do not mix session-based clients into the pool. Never run migrations or catalog status using this connection: use a separate direct connection with appropriate restricted role. The package does not configure or detect PgBouncer automatically.
 
-`RlsContext::transaction()` and `transactionFor()` require exactly the complete `rls_settings` map; use an empty string for a deliberately absent claim only when the policy treats it as denied. The scope begins before any claim read or write, rejects nonempty residual claims (including the ownership marker), uses transaction-local GUC only, and completes without session cleanup. Ordinary SQL or transaction entry outside an explicit RLS scope is rejected by the guarded Laravel connection. Session setters and session cleanup are rejected, including inside the scope. Nested Laravel savepoints inside the managed transaction remain allowed. Materialize results before returning; raw PDO/SQL, deferred queries, connection switching and session state changes remain caller violations. Do not rely on the package as an SQL sandbox.
+`RlsContext::transaction()` and `transactionFor()` require exactly the complete `rls_settings` map; use an empty string for a deliberately absent claim only when the policy treats it as denied. The scope begins before any claim read or write, rejects nonempty residual claims (including the ownership marker), rejects a backend whose role/row_security/temp/search_path state differs from the declared baseline, uses transaction-local GUC only, and completes without session cleanup. Ordinary SQL or transaction entry outside an explicit RLS scope is rejected by the guarded Laravel connection. Session setters and session cleanup are rejected, including inside the scope. Nested Laravel savepoints inside the managed transaction remain allowed. Materialize results before returning; raw PDO/SQL, deferred queries, connection switching and session state changes remain caller violations. Do not rely on the package as an SQL sandbox.
 
 Use unnamed parameterized statements (as above) or separately verify driver/proxy prepared statement compatibility. Actual server reuse, rollback and dirty-pool rejection must pass `composer test:pgbouncer` with a dedicated disposable one-backend pool. Do not deploy this candidate before native acceptance. Statement pooling is not supported. Marketplace Operator AI still uses its direct, session-affine connection and must not enable this mode without refactoring its session-based authorization flows.

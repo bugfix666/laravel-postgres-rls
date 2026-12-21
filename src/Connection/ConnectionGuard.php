@@ -27,6 +27,49 @@ final class ConnectionGuard
         return $scope !== null && $scope->marker !== null && ! $scope->completing;
     }
 
+    /** @internal Validate a PDO after Laravel resolves lazy writer/read/direct closures. */
+    public static function assertResolvedPdo(Connection $connection, mixed $pdo): void
+    {
+        if (! $pdo instanceof PDO) {
+            throw new LogicException('Laravel did not resolve a live PostgreSQL PDO connection.');
+        }
+
+        $scope = self::$activeScopes[$connection] ?? null;
+        if ($scope !== null) {
+            if ($scope->pdo !== $pdo) {
+                $scope->failure ??= 'RLS scope connection routing changed.';
+                self::$activeScopes[$connection] = $scope;
+                throw new LogicException($scope->failure);
+            }
+
+            return;
+        }
+
+        if (isset(self::$activeWriters[$pdo])) {
+            throw new LogicException('Resolved PDO is owned by a different active RLS scope.');
+        }
+    }
+
+
+    /** @internal Validate the session before applying an RLS identity, even in a caller-owned transaction. */
+    public static function assertRlsSessionSafety(PDO $pdo): void
+    {
+        $statement = $pdo->query(<<<'SQL'
+            SELECT (current_user = session_user)::int AS same_role,
+                   (pg_catalog.current_setting('row_security') = 'on')::int AS row_security_on,
+                   (pg_catalog.pg_my_temp_schema() = 0)::int AS no_temp_schema,
+                   (NOT pg_catalog.has_database_privilege(current_user, current_database(), 'TEMPORARY'))::int AS no_temp_privilege
+            SQL);
+        $state = $statement === false ? false : $statement->fetch(PDO::FETCH_ASSOC);
+        if (! is_array($state)
+            || (int) $state['same_role'] !== 1
+            || (int) $state['row_security_on'] !== 1
+            || (int) $state['no_temp_schema'] !== 1
+            || (int) $state['no_temp_privilege'] !== 1) {
+            throw new LogicException('RLS context requires the login role, row_security=on and a session without temporary-table privilege or schema.');
+        }
+    }
+
     /** @internal Called at the last Laravel query boundary (including retry). */
     public static function assertBeforeQuery(Connection $connection): void
     {
@@ -96,7 +139,11 @@ final class ConnectionGuard
         if (! $pdo->inTransaction() || $this->connection->transactionLevel() < 1) {
             throw new LogicException('RLS owned transaction was closed.');
         }
-        TransactionMarker::assert($pdo, $marker);
+        $expectedSearchPath = null;
+        if ($this->connection instanceof GuardedPostgresConnection && $this->connection->usesTransactionPooling()) {
+            $expectedSearchPath = json_encode($this->connection->poolingSearchPath(), JSON_THROW_ON_ERROR);
+        }
+        TransactionMarker::assert($pdo, $marker, requireTemporaryIsolation: true, expectedSearchPath: $expectedSearchPath);
     }
 
     public function __construct(private readonly Connection $connection) {}
@@ -170,7 +217,31 @@ final class ConnectionGuard
         if ($scope === null && $pdo instanceof PDO && isset(self::$activeWriters[$pdo])) {
             throw new LogicException('Writer PDO is owned by a different active RLS scope.');
         }
+        if ($scope !== null && $scope->marker === null && ! $scope->completing) {
+            $this->assertScopedSessionState($scope);
+        }
         $this->rejectReadSplit();
+    }
+
+
+    private function assertScopedSessionState(ScopeState $scope): void
+    {
+        $statement = $scope->pdo->query(<<<'SQL'
+            SELECT (current_user = session_user)::int AS same_role,
+                   (pg_catalog.current_setting('row_security') = 'on')::int AS row_security_on,
+                   (pg_catalog.pg_my_temp_schema() = 0)::int AS no_temp_schema,
+                   (NOT pg_catalog.has_database_privilege(current_user, current_database(), 'TEMPORARY'))::int AS no_temp_privilege
+            SQL);
+        $state = $statement === false ? false : $statement->fetch(\PDO::FETCH_ASSOC);
+        if (! is_array($state)
+            || (int) $state['same_role'] !== 1
+            || (int) $state['row_security_on'] !== 1
+            || (int) $state['no_temp_schema'] !== 1
+            || (int) $state['no_temp_privilege'] !== 1) {
+            $scope->failure ??= 'RLS session role, row-security or temporary-table isolation changed.';
+            self::$activeScopes[$this->connection] = $scope;
+            throw new LogicException($scope->failure);
+        }
     }
 
     public function assertTransactionState(): void

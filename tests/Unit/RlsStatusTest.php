@@ -39,7 +39,7 @@ final class RlsStatusTest extends TestCase
             if ($bindings === ['public']) {
                 self::assertStringContainsString('MEMBER', $sql);
 
-                return (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 0, 'schema_usage' => 1];
+                return (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 0, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1];
             }
             self::assertSame(['public', 'records'], $bindings);
 
@@ -64,7 +64,7 @@ final class RlsStatusTest extends TestCase
         $connection->method('getDriverName')->willReturn('pgsql');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnOnConsecutiveCalls(
-            (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1],
+            (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
             null,
         );
         $connection->expects(self::never())->method('select');
@@ -90,7 +90,7 @@ final class RlsStatusTest extends TestCase
             $connection->method('getDriverName')->willReturn('pgsql');
             $connection->method('transactionLevel')->willReturn(0);
             $connection->method('selectOne')->willReturnOnConsecutiveCalls(
-                (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1],
+                (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
                 (object) ['oid' => 1, 'enabled' => 1, 'forced' => 1, 'not_owner' => 1, 'safe_grants' => 1],
             );
             $connection->method('select')->willReturn([(object) ($row + ['name' => 'tenant', 'applicable' => 1])]);
@@ -104,6 +104,37 @@ final class RlsStatusTest extends TestCase
                 self::assertFalse($checks['public.records.tenant exact '.$drift]);
             }
         }
+    }
+
+    public function test_catalog_audit_uses_physical_prefixed_table_but_logical_inventory(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDriverName')->willReturn('pgsql');
+        $connection->method('getTablePrefix')->willReturn('app_');
+        $connection->method('transactionLevel')->willReturn(0);
+        $connection->expects(self::exactly(2))->method('selectOne')->willReturnCallback(static function (string $sql, array $bindings, bool $read): object {
+            self::assertFalse($read);
+            if ($bindings === ['public']) {
+                return (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1];
+            }
+            self::assertSame(['public', 'app_records'], $bindings);
+
+            return (object) ['oid' => 1, 'enabled' => 1, 'forced' => 1, 'not_owner' => 1, 'safe_grants' => 1];
+        });
+        $connection->expects(self::exactly(2))->method('select')->willReturnCallback(static function (string $sql, array $bindings, bool $read): array {
+            self::assertFalse($read);
+            if (str_contains($sql, 'pg_policy')) {
+                return [];
+            }
+            self::assertSame(['public'], $bindings);
+
+            return [(object) ['name' => 'app_records']];
+        });
+
+        $report = (new RlsStatus($connection))->inspect('public', ['records' => []], completeSchema: true);
+        $checks = array_column($report['checks'], 'passed', 'check');
+        self::assertTrue($checks['public exact RLS table inventory']);
+        self::assertTrue($checks['public.app_records exists as a table']);
     }
 
     public function test_incomplete_baseline_is_rejected_before_queries(): void
