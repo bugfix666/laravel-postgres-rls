@@ -7,8 +7,10 @@ namespace Bugfix666\LaravelPostgresRls\Console;
 use Bugfix666\LaravelPostgresRls\Security\RlsStatus;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use InvalidArgumentException;
+use LogicException;
 use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
 
@@ -47,7 +49,12 @@ final class CheckRlsStatusCommand extends Command
                     $this->warn('Targeted audit: only explicitly selected tables will be checked.');
                 }
             }
-            $report = (new RlsStatus($connections->connection($connection)))->inspect($schema, $tables, $definitions, $strict, completeSchema: $strict && $selected === []);
+            $resolvedConnection = $connections->connection($connection);
+            if (! $resolvedConnection instanceof Connection) {
+                throw new LogicException('RLS status requires an Illuminate database Connection.');
+            }
+
+            $report = (new RlsStatus($resolvedConnection))->inspect($schema, $tables, $definitions, $strict, completeSchema: $strict && $selected === []);
             $failed = in_array(false, array_column($report['checks'], 'passed'), true);
             if ($json) {
                 $this->output->writeln(json_encode($report + ['passed' => ! $failed, 'strict_policies' => $strict, 'targeted' => $selected !== []], JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);

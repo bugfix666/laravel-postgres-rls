@@ -4,6 +4,18 @@ declare(strict_types=1);
 
 // Contract doubles, not Illuminate/PgSQL acceptance.
 
+namespace Illuminate\Support {
+    class Fluent
+    {
+        public function __construct(private array $attributes = []) {}
+
+        public function get(string $key, mixed $default = null): mixed
+        {
+            return $this->attributes[$key] ?? $default;
+        }
+    }
+}
+
 namespace Illuminate\Database {
     class Connection
     {
@@ -79,7 +91,7 @@ namespace Illuminate\Database\Schema {
 
         public function rename($to): void
         {
-            $this->commands[] = (object) ['name' => 'rename'];
+            $this->commands[] = new \Illuminate\Support\Fluent(['name' => 'rename']);
         }
 
         public function toSql()

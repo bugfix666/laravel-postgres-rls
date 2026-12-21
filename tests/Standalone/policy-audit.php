@@ -83,6 +83,8 @@ namespace {
     use Bugfix666\LaravelPostgresRls\RlsSchema;
     use Bugfix666\LaravelPostgresRls\Security\PolicyDefinition;
     use Bugfix666\LaravelPostgresRls\Security\RlsStatus;
+    use Bugfix666\LaravelPostgresRls\Schema\PolicyCommand;
+    use Bugfix666\LaravelPostgresRls\Schema\PolicySql;
     use Illuminate\Database\Connection;
 
     spl_autoload_register(static function (string $class): void {
@@ -151,6 +153,16 @@ namespace {
     rejects(fn () => $inspect(['records' => ['other' => $expected]]));
     rejects(fn () => $inspect(['other' => ['tenant' => $expected]]));
     rejects(fn () => $inspect(['records' => ['tenant' => array_diff_key($expected, ['using' => true])]]));
+    rejects(fn () => $audit->inspect('public', ['records' => 'tenant']));
+    rejects(fn () => $audit->inspect('public', [0 => ['tenant']]));
+    rejects(fn () => $audit->inspect('public', ['records' => ['named' => 'tenant']]));
+    rejects(fn () => $audit->inspect('public', ['records' => []], ['records' => 'tenant']));
+    rejects(fn () => $audit->inspect('public', ['records' => [false]]));
+    rejects(fn () => PolicySql::create('records', 'tenant', 'true', 'true', PolicyCommand::All, ['runtime' => false]));
+    rejects(fn () => PolicySql::alter('records', 'tenant', using: 'true', roles: ['runtime' => false]));
+    rejects(fn () => PolicySql::create('records', 'tenant', 'true', 'true', PolicyCommand::All, ['runtime', 'runtime']));
+    rejects(fn () => PolicySql::alter('records', 'tenant', using: 'true', roles: ['runtime', 'runtime']));
+    rejects(fn () => $audit->inspect('public', ['records' => ['tenant', 'tenant']]));
     rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['roles' => ['PUBLIC', 'PUBLIC']])));
     rejects(fn () => PolicyDefinition::normalize(array_replace($expected, ['command' => 'INSERT'])));
     check(count($db->sql) === $before, 'invalid configuration ran SQL');

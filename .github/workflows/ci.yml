@@ -67,8 +67,8 @@ jobs:
       - name: Standalone contracts (test doubles and baseline validation)
         run: composer test:contracts
 
-#      - name: Static analysis
-#        run: composer analyse
+      - name: Static analysis (PHPStan, no ignored-error baseline)
+        run: composer analyse
 
       - name: Unit tests
         run: composer test

@@ -60,7 +60,7 @@ final class RlsServiceProvider extends ServiceProvider
     public function boot(): void
     {
         if ($this->app->runningInConsole()) {
-            $this->publishes([__DIR__.'/../config/postgres-rls.php' => config_path('postgres-rls.php')], 'postgres-rls-config');
+            $this->publishes([__DIR__.'/../config/postgres-rls.php' => $this->app->configPath('postgres-rls.php')], 'postgres-rls-config');
             $this->commands([CheckRlsStatusCommand::class]);
         }
     }

@@ -11,7 +11,7 @@ use InvalidArgumentException;
 /** @internal Exact catalog definition, not an SQL semantic equivalence checker. */
 final class PolicyDefinition
 {
-    /** @param array<mixed> $definition
+    /** @param array<array-key, mixed> $definition
      * @return array{command: string, mode: string, roles: list<string>, using: ?string, check: ?string}
      */
     public static function normalize(array $definition): array
@@ -20,36 +20,44 @@ final class PolicyDefinition
         if (count($definition) !== count($keys) || array_diff($keys, array_keys($definition)) !== []) {
             throw new InvalidArgumentException('Policy definitions require command, mode, roles, using and check.');
         }
-        if (! is_string($definition['command']) || PolicyCommand::tryFrom($definition['command']) === null
-            || ! is_string($definition['mode']) || PolicyMode::tryFrom($definition['mode']) === null) {
+
+        $command = $definition['command'] ?? null;
+        $mode = $definition['mode'] ?? null;
+        $roles = $definition['roles'] ?? null;
+        $using = $definition['using'] ?? null;
+        $check = $definition['check'] ?? null;
+
+        if (! is_string($command) || PolicyCommand::tryFrom($command) === null
+            || ! is_string($mode) || PolicyMode::tryFrom($mode) === null) {
             throw new InvalidArgumentException('Invalid policy command or mode.');
         }
-        $roles = $definition['roles'];
         if (! is_array($roles) || ! array_is_list($roles) || $roles === []) {
             throw new InvalidArgumentException('Policy roles must be a non-empty list; use PUBLIC explicitly.');
         }
+
+        $validatedRoles = [];
         foreach ($roles as $role) {
             if (! is_string($role) || $role === '' || str_contains($role, "\0")) {
                 throw new InvalidArgumentException('Invalid policy role.');
             }
+            $validatedRoles[] = $role;
         }
-        if (count(array_unique($roles, SORT_STRING)) !== count($roles)) {
+        if (count(array_unique($validatedRoles, SORT_STRING)) !== count($validatedRoles)) {
             throw new InvalidArgumentException('Duplicate policy role.');
         }
-        sort($roles, SORT_STRING);
-        foreach (['using', 'check'] as $key) {
-            $value = $definition[$key];
-            if ($value !== null && (! is_string($value) || trim($value) === '' || str_contains($value, "\0"))) {
-                throw new InvalidArgumentException('Expected an exact catalog predicate or null.');
-            }
+        sort($validatedRoles, SORT_STRING);
+
+        if (($using !== null && (! is_string($using) || trim($using) === '' || str_contains($using, "\0")))
+            || ($check !== null && (! is_string($check) || trim($check) === '' || str_contains($check, "\0")))) {
+            throw new InvalidArgumentException('Expected an exact catalog predicate or null.');
         }
-        if (($definition['command'] === 'INSERT' && $definition['using'] !== null)
-            || (in_array($definition['command'], ['SELECT', 'DELETE'], true) && $definition['check'] !== null)) {
+        if (($command === 'INSERT' && $using !== null)
+            || (in_array($command, ['SELECT', 'DELETE'], true) && $check !== null)) {
             throw new InvalidArgumentException('Predicates do not match the policy command.');
         }
 
-        return ['command' => $definition['command'], 'mode' => $definition['mode'], 'roles' => $roles,
-            'using' => $definition['using'], 'check' => $definition['check']];
+        return ['command' => $command, 'mode' => $mode, 'roles' => $validatedRoles,
+            'using' => $using, 'check' => $check];
     }
 
     /** @return array{command: string, mode: string, roles: list<string>, using: ?string, check: ?string} */

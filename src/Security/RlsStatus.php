@@ -16,48 +16,18 @@ final readonly class RlsStatus
     public function __construct(private Connection $connection) {}
 
     /**
-     * @param  array<string, list<string>>  $tables  Exact policy inventory per table; [] means presence only.
-     * @param  array<string, array<string, array<string, mixed>>>  $definitions  Reviewed exact catalog definitions by table and policy name.
+     * @param  array<array-key, mixed>  $tables  Untrusted table inventory; [] policy lists mean presence only.
+     * @param  array<array-key, mixed>  $definitions  Untrusted reviewed catalog definitions by table and policy name.
      * @return array{role: string, database: string, checks: list<array{check: string, passed: bool}>}
      */
     public function inspect(string $schema, array $tables, array $definitions = [], bool $strictPolicies = false, bool $completeSchema = false): array
     {
         SqlNames::identifier($schema);
+        $tables = self::validatedTables($tables);
         if ($tables === []) {
             throw new InvalidArgumentException('At least one RLS table must be configured.');
         }
-        foreach ($tables as $table => $policies) {
-            if (! is_string($table) || ! is_array($policies) || ! array_is_list($policies)) {
-                throw new InvalidArgumentException('RLS tables must map table names to lists of policy names.');
-            }
-            SqlNames::identifier($table);
-            foreach ($policies as $policy) {
-                if (! is_string($policy)) {
-                    throw new InvalidArgumentException('Policy names must be strings.');
-                }
-                SqlNames::identifier($policy);
-            }
-        }
-        foreach ($definitions as $table => $policies) {
-            if (! is_string($table) || ! array_key_exists($table, $tables) || ! is_array($policies) || $policies === []) {
-                throw new InvalidArgumentException('Definitions must cover policies of a configured table.');
-            }
-            foreach ($policies as $name => $definition) {
-                if (! is_string($name) || ! is_array($definition)) {
-                    throw new InvalidArgumentException('Invalid policy definition.');
-                }
-                SqlNames::identifier($name);
-                $definitions[$table][$name] = PolicyDefinition::normalize($definition);
-            }
-            $names = array_keys($policies);
-            sort($names, SORT_STRING);
-            $expected = array_values(array_unique($tables[$table]));
-            sort($expected, SORT_STRING);
-            if ($expected !== [] && $expected !== $names) {
-                throw new InvalidArgumentException('Policy definitions must cover the exact configured inventory.');
-            }
-            $tables[$table] = $names;
-        }
+        $definitions = self::validatedDefinitions($definitions, $tables);
         if ($this->connection->getDriverName() !== 'pgsql') {
             throw new LogicException('PostgreSQL is required for RLS status.');
         }
@@ -144,5 +114,76 @@ final readonly class RlsStatus
         }
 
         return ['role' => (string) $role->role_name, 'database' => (string) $role->database_name, 'checks' => $checks];
+    }
+
+    /**
+     * @param array<array-key, mixed> $tables
+     * @return array<string, list<string>>
+     */
+    private static function validatedTables(array $tables): array
+    {
+        $validated = [];
+
+        foreach ($tables as $table => $policies) {
+            if (! is_string($table) || ! is_array($policies) || ! array_is_list($policies)) {
+                throw new InvalidArgumentException('RLS tables must map table names to lists of policy names.');
+            }
+            SqlNames::identifier($table);
+
+            $validatedPolicies = [];
+            foreach ($policies as $policy) {
+                if (! is_string($policy)) {
+                    throw new InvalidArgumentException('Policy names must be strings.');
+                }
+                SqlNames::identifier($policy);
+                $validatedPolicies[] = $policy;
+            }
+
+            if (count(array_unique($validatedPolicies, SORT_STRING)) !== count($validatedPolicies)) {
+                throw new InvalidArgumentException('RLS policy inventories must not contain duplicate names.');
+            }
+
+            $validated[$table] = $validatedPolicies;
+        }
+
+        return $validated;
+    }
+
+    /**
+     * @param array<array-key, mixed> $definitions
+     * @param array<string, list<string>> $tables
+     * @return array<string, array<string, array{command: string, mode: string, roles: list<string>, using: ?string, check: ?string}>>
+     */
+    private static function validatedDefinitions(array $definitions, array &$tables): array
+    {
+        $validated = [];
+
+        foreach ($definitions as $table => $policies) {
+            if (! is_string($table) || ! array_key_exists($table, $tables) || ! is_array($policies) || $policies === []) {
+                throw new InvalidArgumentException('Definitions must cover policies of a configured table.');
+            }
+
+            $validatedPolicies = [];
+            foreach ($policies as $name => $definition) {
+                if (! is_string($name) || ! is_array($definition)) {
+                    throw new InvalidArgumentException('Invalid policy definition.');
+                }
+                SqlNames::identifier($name);
+                $validatedPolicies[$name] = PolicyDefinition::normalize($definition);
+            }
+
+            $names = array_keys($validatedPolicies);
+            sort($names, SORT_STRING);
+            $expected = $tables[$table];
+            sort($expected, SORT_STRING);
+            if ($expected !== [] && $expected !== $names) {
+                throw new InvalidArgumentException('Policy definitions must cover the exact configured inventory.');
+            }
+
+            $tables[$table] = $names;
+            $validated[$table] = $validatedPolicies;
+        }
+
+        return $validated;
     }
 }

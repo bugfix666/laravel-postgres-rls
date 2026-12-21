@@ -41,7 +41,7 @@ final class PolicySql
         return $type === 'text' ? $expression : $expression.'::'.$type;
     }
 
-    /** @param list<string> $roles Explicit PostgreSQL roles, or [] for PUBLIC. */
+    /** @param array<array-key, mixed> $roles Explicit PostgreSQL roles, or [] for PUBLIC. */
     public static function create(
         string $table,
         string $name,
@@ -57,14 +57,7 @@ final class PolicySql
             || (in_array($command, [PolicyCommand::All, PolicyCommand::Update], true) && ($using === null || $check === null))) {
             throw new InvalidArgumentException('Explicit predicates must match the policy command.');
         }
-        if (! array_is_list($roles)) {
-            throw new InvalidArgumentException('Policy roles must be a list.');
-        }
-        foreach ($roles as $role) {
-            if (! is_string($role)) {
-                throw new InvalidArgumentException('Policy roles must be strings.');
-            }
-        }
+        $roles = self::validatedRoles($roles);
         $sql = 'CREATE POLICY '.SqlNames::identifier($name).' ON '.SqlNames::table($table);
         if ($mode === PolicyMode::Restrictive) {
             $sql .= ' AS RESTRICTIVE';
@@ -87,23 +80,21 @@ final class PolicySql
      * Alter only specified fields. null preserves a field; [] roles means PUBLIC.
      * Command/mode cannot be changed by PostgreSQL ALTER POLICY. Predicates are trusted migration SQL.
      *
-     * @param  list<string>|null  $roles
+     * @param  array<array-key, mixed>|null  $roles
      */
     public static function alter(string $table, string $name, ?string $using = null, ?string $check = null, ?array $roles = null): string
     {
-        if (($using === null && $check === null && $roles === null)
-            || ($using !== null && trim($using) === '') || ($check !== null && trim($check) === '')
-            || ($roles !== null && ! array_is_list($roles))) {
+        if ($using === null && $check === null && $roles === null) {
             throw new InvalidArgumentException('Specify explicit policy changes.');
         }
-        foreach ($roles ?? [] as $role) {
-            if (! is_string($role)) {
-                throw new InvalidArgumentException('Policy roles must be strings.');
-            }
+        if (($using !== null && trim($using) === '') || ($check !== null && trim($check) === '')) {
+            throw new InvalidArgumentException('Specify explicit policy changes.');
         }
+        $validatedRoles = $roles === null ? null : self::validatedRoles($roles);
+
         $sql = 'ALTER POLICY '.SqlNames::identifier($name).' ON '.SqlNames::table($table);
-        if ($roles !== null) {
-            $sql .= ' TO '.($roles === [] ? 'PUBLIC' : implode(', ', array_map(SqlNames::identifier(...), $roles)));
+        if ($validatedRoles !== null) {
+            $sql .= ' TO '.($validatedRoles === [] ? 'PUBLIC' : implode(', ', array_map(SqlNames::identifier(...), $validatedRoles)));
         }
         if ($using !== null) {
             $sql .= ' USING ('.$using.')';
@@ -113,5 +104,30 @@ final class PolicySql
         }
 
         return $sql;
+    }
+
+    /**
+     * @param array<array-key, mixed> $roles
+     * @return list<string>
+     */
+    private static function validatedRoles(array $roles): array
+    {
+        if (! array_is_list($roles)) {
+            throw new InvalidArgumentException('Policy roles must be a list.');
+        }
+
+        $validated = [];
+        foreach ($roles as $role) {
+            if (! is_string($role)) {
+                throw new InvalidArgumentException('Policy roles must be strings.');
+            }
+            $validated[] = $role;
+        }
+
+        if (count(array_unique($validated, SORT_STRING)) !== count($validated)) {
+            throw new InvalidArgumentException('Policy roles must not contain duplicates.');
+        }
+
+        return $validated;
     }
 }

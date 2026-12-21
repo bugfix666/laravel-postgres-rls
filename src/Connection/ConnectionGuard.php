@@ -116,10 +116,9 @@ final class ConnectionGuard
         if ($this->connection->transactionLevel() !== 0) {
             throw new LogicException('RLS session scope requires no existing transaction.');
         }
+        // getPdo() resolves a lazy writer connection and returns the physical PDO.
+        // Raw-PDO accessors remain nullable because they deliberately do not connect.
         $pdo = $this->connection->getPdo();
-        if (! $pdo instanceof PDO) {
-            throw new LogicException('RLS scope requires a live writer PDO; resolve a fresh connection outside the scope.');
-        }
         $writers = self::$activeWriters ??= new WeakMap;
         if (isset($writers[$pdo])) {
             throw new LogicException('Overlapping RLS scopes on the same writer PDO are not supported.');

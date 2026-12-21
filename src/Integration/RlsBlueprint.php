@@ -59,7 +59,7 @@ final class RlsBlueprint extends Blueprint
         if ($this->rlsStatements !== []) {
             // Combining a rename/drop with policies targeting the original name is ambiguous.
             foreach ($this->getCommands() as $command) {
-                if (in_array($command->name, ['rename', 'drop', 'dropIfExists'], true)) {
+                if (in_array($command->get('name'), ['rename', 'drop', 'dropIfExists'], true)) {
                     throw new LogicException('RLS DDL cannot be combined with a table rename or drop.');
                 }
             }
