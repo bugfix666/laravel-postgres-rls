@@ -341,7 +341,9 @@ final class PostgresRlsTest extends TestCase
             });
             $container = new Container;
             Container::setInstance($container);
-            $context = new LaravelContext(new Repository($this->createMock(Dispatcher::class)));
+            // Event dispatching is incidental here; this test verifies context cleanup and queue reauthorization.
+            $dispatcher = $this->createStub(Dispatcher::class);
+            $context = new LaravelContext(new Repository($dispatcher));
             $container->instance(LaravelContext::class, $context);
             $container->instance(IdentityResolverContract::class, $resolver);
             $container->instance(RlsContextContract::class, $rls);
