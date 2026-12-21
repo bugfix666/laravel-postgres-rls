@@ -10,15 +10,15 @@ use Bugfix666\LaravelPostgresRls\Schema\PolicyMode;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use LogicException;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
 final class RlsSchemaTest extends TestCase
 {
     public function test_force_rls_and_tenant_policy_use_quoted_identifiers_and_both_predicates(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('transaction')->willReturnCallback(static fn ($operation) => $operation());
         $sql = [];
         $connection->expects(self::exactly(3))->method('statement')->willReturnCallback(static function ($statement) use (&$sql): bool {
@@ -39,11 +39,9 @@ final class RlsSchemaTest extends TestCase
 
     public function test_direct_schema_api_applies_laravel_table_prefix_once(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection('app_');
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('app_');
-        $connection->expects(self::once())->method('transaction')
-            ->willReturnCallback(static fn (\Closure $operation): mixed => $operation());
+        $connection->expects(self::once())->method('transaction')->willReturnCallback(static fn ($operation) => $operation());
         $statements = [];
         $connection->expects(self::exactly(3))->method('statement')->willReturnCallback(static function (string $sql) use (&$statements): bool {
             $statements[] = $sql;
@@ -61,9 +59,8 @@ final class RlsSchemaTest extends TestCase
 
     public function test_explicit_role_and_command_specific_policy(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('CREATE POLICY "insert_only" ON "records" FOR INSERT TO "runtime_role" WITH CHECK (tenant_id IS NOT NULL)')
             ->willReturn(true);
@@ -72,9 +69,8 @@ final class RlsSchemaTest extends TestCase
 
     public function test_identifier_injection_is_rejected_before_sql(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->enable('records; DROP TABLE users');
@@ -88,9 +84,8 @@ final class RlsSchemaTest extends TestCase
 
     public function test_implicit_allow_all_policy_is_rejected(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->createPolicy('records', 'unsafe');
@@ -98,7 +93,7 @@ final class RlsSchemaTest extends TestCase
 
     public function test_unsupported_database_does_not_silently_create_unprotected_table(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('sqlite');
         $connection->expects(self::never())->method('statement');
         $this->expectException(LogicException::class);
@@ -107,9 +102,8 @@ final class RlsSchemaTest extends TestCase
 
     public function test_restrictive_policy_is_explicit(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('CREATE POLICY "restrict" ON "records" AS RESTRICTIVE FOR SELECT USING (active)')
             ->willReturn(true);
@@ -118,9 +112,8 @@ final class RlsSchemaTest extends TestCase
 
     public function test_alter_policy_uses_explicit_fields_and_public_role(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::once())->method('statement')
             ->with('ALTER POLICY "tenant" ON "public"."records" TO PUBLIC USING (false)')
             ->willReturn(true);
@@ -129,11 +122,20 @@ final class RlsSchemaTest extends TestCase
 
     public function test_empty_alter_is_rejected(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->expects(self::never())->method('statement');
         $this->expectException(InvalidArgumentException::class);
         (new RlsSchema($connection))->alterPolicy('records', 'tenant');
     }
+
+    private function connection(string $prefix = ''): Connection&MockObject
+    {
+        $connection = $this->createMock(Connection::class);
+        // Laravel connections use an empty prefix unless one is explicitly configured.
+        $connection->method('getTablePrefix')->willReturn($prefix);
+
+        return $connection;
+    }
+
 }

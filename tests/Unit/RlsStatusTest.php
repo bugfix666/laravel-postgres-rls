@@ -8,13 +8,14 @@ use Bugfix666\LaravelPostgresRls\Security\RlsStatus;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use LogicException;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
 final class RlsStatusTest extends TestCase
 {
     public function test_empty_table_inventory_is_not_a_successful_audit(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->expects(self::never())->method('selectOne');
         $this->expectException(InvalidArgumentException::class);
         (new RlsStatus($connection))->inspect('public', []);
@@ -22,7 +23,7 @@ final class RlsStatusTest extends TestCase
 
     public function test_non_postgres_is_rejected_without_sql(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('sqlite');
         $connection->expects(self::never())->method('selectOne');
         $this->expectException(LogicException::class);
@@ -31,9 +32,8 @@ final class RlsStatusTest extends TestCase
 
     public function test_catalog_checks_reject_unexpected_policy_names_and_unsafe_roles(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnCallback(static function (string $sql, array $bindings, bool $read): object {
             self::assertFalse($read);
@@ -61,9 +61,8 @@ final class RlsStatusTest extends TestCase
 
     public function test_missing_table_is_explicit_failure_without_policy_query(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnOnConsecutiveCalls(
             (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
@@ -89,8 +88,8 @@ final class RlsStatusTest extends TestCase
                 default => null,
             };
             $connection = $this->createStub(Connection::class);
-            $connection->method('getDriverName')->willReturn('pgsql');
             $connection->method('getTablePrefix')->willReturn('');
+            $connection->method('getDriverName')->willReturn('pgsql');
             $connection->method('transactionLevel')->willReturn(0);
             $connection->method('selectOne')->willReturnOnConsecutiveCalls(
                 (object) ['role_name' => 'runtime', 'database_name' => 'test', 'same_role' => 1, 'row_security_on' => 1, 'safe_roles' => 1, 'schema_usage' => 1, 'no_temp_privilege' => 1, 'no_temp_schema' => 1],
@@ -111,9 +110,9 @@ final class RlsStatusTest extends TestCase
 
     public function test_catalog_audit_uses_physical_prefixed_table_but_logical_inventory(): void
     {
-        $connection = $this->createMock(Connection::class);
+        // This test overrides the default Laravel table prefix.
+        $connection = $this->connection('app_');
         $connection->method('getDriverName')->willReturn('pgsql');
-        $connection->method('getTablePrefix')->willReturn('app_');
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::exactly(2))->method('selectOne')->willReturnCallback(static function (string $sql, array $bindings, bool $read): object {
             self::assertFalse($read);
@@ -142,9 +141,19 @@ final class RlsStatusTest extends TestCase
 
     public function test_incomplete_baseline_is_rejected_before_queries(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $connection = $this->connection();
         $connection->expects(self::never())->method('selectOne');
         $this->expectException(InvalidArgumentException::class);
         (new RlsStatus($connection))->inspect('public', ['records' => ['tenant', 'another']], ['records' => ['tenant' => ['command' => 'ALL', 'mode' => 'PERMISSIVE', 'roles' => ['PUBLIC'], 'using' => 'true', 'check' => 'true']]], true);
     }
+
+    private function connection(string $prefix = ''): Connection&MockObject
+    {
+        $connection = $this->createMock(Connection::class);
+        // Laravel connections use an empty prefix unless one is explicitly configured.
+        $connection->method('getTablePrefix')->willReturn($prefix);
+
+        return $connection;
+    }
+
 }

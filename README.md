@@ -576,6 +576,8 @@ composer benchmark -- 30
 
 The integration suite creates/drops only a random synthetic table. It validates actual runtime/owner roles, FORCE, cross-tenant CRUD, missing-context and batch cleanup, leaked savepoint rollback, positive/negative policy inventory and exact-definition diagnostics (including same-name drift), resolver freshness, atomic rollback when policy DDL fails, guarded ordinary Laravel transactions, raw rollback/reopen detection and forbidden reconnect. It refuses to pass when the integration suite is skipped. `phpunit.pgsql.xml` is separate from the unit suite.
 
+For the separate real PgBouncer test, provision a disposable one-backend transaction pool and configure the seven `RLS_TEST_*` variables. The local runner loads `.env.pgbouncer` automatically; start with `cp env.pgbouncer.example .env.pgbouncer` and follow [`docs/pgbouncer-testing.md`](docs/pgbouncer-testing.md). The command does not create infrastructure or accept a production endpoint.
+
 A standalone GitHub Actions workflow is provided in `.github/workflows/ci.yml` for PHP 8.4 / Laravel 13 and the project's pinned PostgreSQL integration target. It is intended for the root of the standalone package repository; nested workflows are not picked up by the consuming monorepo. The workflow and compatibility targets are **configured, not executed or certified** in the authoring environment. Additional Laravel/PHP/PostgreSQL versions should be added only with actual resolution and integration evidence.
 
 See [release verification and reviewed baselines](docs/release-verification.md) for exact evidence requirements, supported deployment boundaries and the isolated baseline workflow.

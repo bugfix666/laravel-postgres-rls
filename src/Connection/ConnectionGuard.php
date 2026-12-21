@@ -217,7 +217,14 @@ final class ConnectionGuard
         if ($scope === null && $pdo instanceof PDO && isset(self::$activeWriters[$pdo])) {
             throw new LogicException('Writer PDO is owned by a different active RLS scope.');
         }
-        if ($scope !== null && $scope->marker === null && ! $scope->completing) {
+        // Transaction-pool scopes validate the borrowed backend in
+        // RlsContext::assertCleanPooledTransaction() immediately after BEGIN.
+        // Running the session-affine check here would mask that pool-specific
+        // validation (and would omit its configured search_path invariant).
+        if ($scope !== null
+            && $scope->marker === null
+            && ! $scope->completing
+            && ! ($this->connection instanceof GuardedPostgresConnection && $this->connection->usesTransactionPooling())) {
             $this->assertScopedSessionState($scope);
         }
         $this->rejectReadSplit();

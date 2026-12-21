@@ -17,6 +17,8 @@ namespace Illuminate\Database {
 
         public ?string $residual = null;
 
+        public int $rowSecurityOn = 1;
+
         public string $searchPath = '["public"]';
 
         public function getConfig($key = null): mixed
@@ -95,7 +97,7 @@ namespace Illuminate\Database {
                 if (str_contains($query, 'same_role')) {
                     return (object) [
                         'same_role' => 1,
-                        'row_security_on' => 1,
+                        'row_security_on' => $this->rowSecurityOn,
                         'no_temp_schema' => 1,
                         'no_temp_privilege' => 1,
                         'search_path' => $this->searchPath,
@@ -208,6 +210,8 @@ namespace {
 
         public ?string $marker = null;
 
+        public int $rowSecurityOn = 1;
+
         public string $searchPath = '["public"]';
 
         public function __construct() {}
@@ -258,7 +262,7 @@ namespace {
             return new MarkerStatement([
                 'marker' => $this->marker,
                 'same_role' => 1,
-                'row_security_on' => 1,
+                'row_security_on' => $this->rowSecurityOn,
                 'no_temp_schema' => 1,
                 'no_temp_privilege' => 1,
                 'search_path' => $this->searchPath,
@@ -442,6 +446,12 @@ namespace {
     rejects(fn () => $pooledContext->transaction($claims, fn () => throw new RuntimeException('called')), 'residual');
     check($pool->level === 0, 'contaminated transaction rolled back');
     $pool->residual = null;
+    $pool->rowSecurityOn = 0;
+    $pool->pdo->rowSecurityOn = 0;
+    rejects(fn () => $pooledContext->transaction($claims, fn () => throw new RuntimeException('called')), 'backend session state is not clean');
+    check($pool->level === 0, 'row_security-off pooled transaction rolled back');
+    $pool->rowSecurityOn = 1;
+    $pool->pdo->rowSecurityOn = 1;
     $pool->searchPath = '[]';
     rejects(fn () => $pooledContext->transaction($claims, fn () => throw new RuntimeException('called')), 'search_path');
     check($pool->level === 0, 'unexpected pooled search_path rolled back');

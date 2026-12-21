@@ -11,6 +11,8 @@ use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use LogicException;
 use PDO;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -269,10 +271,7 @@ final class RlsContextTest extends TestCase
         $original = $this->createStub(PDO::class);
         $original->method('inTransaction')->willReturn(false);
         $original->method('getAttribute')->willReturn(false);
-        $initialStatement = $this->createStub(\PDOStatement::class);
-        $initialStatement->method('execute')->willReturn(true);
-        $initialStatement->method('closeCursor')->willReturn(true);
-        $original->method('prepare')->willReturn($initialStatement);
+        // This scope starts on a clean session; the test changes only the writer afterward.
         $stateStatement = $this->createStub(\PDOStatement::class);
         $stateStatement->method('fetch')->willReturn([
             'same_role' => 1,
@@ -281,6 +280,10 @@ final class RlsContextTest extends TestCase
             'no_temp_privilege' => 1,
         ]);
         $original->method('query')->willReturn($stateStatement);
+        $writeStatement = $this->createStub(\PDOStatement::class);
+        $writeStatement->method('execute')->willReturn(true);
+        $writeStatement->method('closeCursor')->willReturn(true);
+        $original->method('prepare')->willReturn($writeStatement);
         $current = $original;
         $connection->method('getPdo')->willReturn($original);
         $connection->method('getRawPdo')->willReturnCallback(static function () use (&$current): PDO {
@@ -301,6 +304,7 @@ final class RlsContextTest extends TestCase
         $pdo = $this->createStub(PDO::class);
         $pdo->method('inTransaction')->willReturn(false);
         $pdo->method('getAttribute')->willReturn(false);
+        // The first wrapper's session is clean; the second must fail on PDO ownership.
         $stateStatement = $this->createStub(\PDOStatement::class);
         $stateStatement->method('fetch')->willReturn([
             'same_role' => 1,
@@ -461,7 +465,7 @@ final class RlsContextTest extends TestCase
         (new RlsContext($connection))->transaction(['example.tenant_id' => 'tenant'], static fn () => self::fail('Unsafe scope executed.'));
     }
 
-    private function mockScopePdo(Connection $connection): \PHPUnit\Framework\MockObject\MockObject
+    private function mockScopePdo(Connection&Stub $connection): MockObject
     {
         $pdo = $this->createStub(PDO::class);
         $statement = $this->createMock(\PDOStatement::class);

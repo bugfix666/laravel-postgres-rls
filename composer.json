@@ -52,7 +52,7 @@
             "@test:pgbouncer"
         ],
         "benchmark": "@php tools/benchmark.php",
-        "test:pgbouncer": "@php vendor/bin/phpunit --configuration=phpunit.pgbouncer.xml --fail-on-skipped --fail-on-incomplete --fail-on-empty-test-suite"
+        "test:pgbouncer": "bash tools/test-pgbouncer.sh"
     },
     "suggest": {
         "illuminate/log": "Required only for Laravel Context and QueueMiddleware integrations (provided by the full Laravel framework).",
