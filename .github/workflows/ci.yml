@@ -10,14 +10,16 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
     strategy:
       fail-fast: false
       matrix:
         php: ['8.4']
         # Same target as the consuming project's checked-in Compose baseline.
         postgres: ['19.0-bookworm']
+
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -28,100 +30,191 @@ jobs:
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+
     env:
       RLS_TEST_DATABASE: rls_test_package
       RLS_TEST_OWNER_USER: rls_test_owner
       RLS_TEST_OWNER_PASSWORD: synthetic-ci-owner
       RLS_TEST_APP_USER: rls_test_app
       RLS_TEST_APP_PASSWORD: synthetic-ci-runtime
-      RLS_TEST_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=rls_test_package
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: pdo_pgsql, mbstring, dom, xml, xmlwriter
           tools: composer:v2
           coverage: none
+
       - name: Validate manifest and resolve dependencies
         run: |
           composer validate --strict --no-check-publish
           composer install --no-interaction --no-progress --prefer-dist
+
       - name: Dependency advisory audit
         run: composer audit --locked
+
       - name: Standalone contracts (test doubles and baseline validation)
         run: composer test:contracts
-      - name: Static analysis (no ignored-error baseline)
+
+      - name: Static analysis
         run: composer analyse
+
       - name: Unit tests
         run: composer test
+
+      - name: Install PostgreSQL client and PgBouncer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client pgbouncer
+
+      - name: Export PostgreSQL connection settings
+        env:
+          POSTGRES_HOST_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          {
+            printf 'PGPORT=%s\n' "$POSTGRES_HOST_PORT"
+            printf 'RLS_TEST_DSN=pgsql:host=127.0.0.1;port=%s;dbname=%s\n' \
+              "$POSTGRES_HOST_PORT" \
+              "$RLS_TEST_DATABASE"
+          } >> "$GITHUB_ENV"
+
       - name: Provision isolated owner and runtime roles
         env:
           PGPASSWORD: synthetic-ci-admin
-          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: |
-          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
-          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE rls_test_owner LOGIN PASSWORD 'synthetic-ci-owner' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
-          CREATE ROLE rls_test_app LOGIN PASSWORD 'synthetic-ci-runtime' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
-          CREATE DATABASE rls_test_package OWNER rls_test_owner;
+          psql \
+            -h 127.0.0.1 \
+            -U postgres \
+            -d postgres \
+            -v ON_ERROR_STOP=1 \
+            -v owner_user="$RLS_TEST_OWNER_USER" \
+            -v owner_password="$RLS_TEST_OWNER_PASSWORD" \
+            -v app_user="$RLS_TEST_APP_USER" \
+            -v app_password="$RLS_TEST_APP_PASSWORD" \
+            -v database_name="$RLS_TEST_DATABASE" <<'SQL'
+          CREATE ROLE :"owner_user"
+            LOGIN
+            PASSWORD :'owner_password'
+            NOSUPERUSER
+            NOBYPASSRLS
+            NOCREATEDB
+            NOCREATEROLE
+            NOREPLICATION
+            NOINHERIT;
+
+          CREATE ROLE :"app_user"
+            LOGIN
+            PASSWORD :'app_password'
+            NOSUPERUSER
+            NOBYPASSRLS
+            NOCREATEDB
+            NOCREATEROLE
+            NOREPLICATION
+            NOINHERIT;
+
+          CREATE DATABASE :"database_name"
+            OWNER :"owner_user";
           SQL
-          psql -h 127.0.0.1 -U postgres -d rls_test_package -v ON_ERROR_STOP=1 <<'SQL'
-          REVOKE CREATE ON DATABASE rls_test_package FROM PUBLIC;
+
+          psql \
+            -h 127.0.0.1 \
+            -U postgres \
+            -d "$RLS_TEST_DATABASE" \
+            -v ON_ERROR_STOP=1 \
+            -v owner_user="$RLS_TEST_OWNER_USER" \
+            -v app_user="$RLS_TEST_APP_USER" \
+            -v database_name="$RLS_TEST_DATABASE" <<'SQL'
+          REVOKE CREATE ON DATABASE :"database_name" FROM PUBLIC;
           REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-          GRANT CONNECT ON DATABASE rls_test_package TO rls_test_app;
-          GRANT USAGE ON SCHEMA public TO rls_test_app;
-          GRANT USAGE, CREATE ON SCHEMA public TO rls_test_owner;
+
+          GRANT CONNECT ON DATABASE :"database_name" TO :"app_user";
+          GRANT USAGE ON SCHEMA public TO :"app_user";
+
+          GRANT USAGE, CREATE ON SCHEMA public TO :"owner_user";
           SQL
-      - name: PostgreSQL integration tests (no skipped tests)
+
+      - name: PostgreSQL integration tests
         run: composer test:pgsql
+
       - name: Provision disposable transaction pool (single backend)
-        env:
-          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pgbouncer
           pool_dir=$(mktemp -d)
           chmod 700 "$pool_dir"
-          printf '"rls_test_app" "synthetic-ci-runtime"\n' > "$pool_dir/users.txt"
+
+          printf '"%s" "%s"\n' \
+            "$RLS_TEST_APP_USER" \
+            "$RLS_TEST_APP_PASSWORD" > "$pool_dir/users.txt"
+
           chmod 600 "$pool_dir/users.txt"
+
           cat > "$pool_dir/pgbouncer.ini" <<INI
           [databases]
-          rls_test_package = host=127.0.0.1 port=$PGPORT dbname=rls_test_package
+          $RLS_TEST_DATABASE = host=127.0.0.1 port=$PGPORT dbname=$RLS_TEST_DATABASE
+
           [pgbouncer]
           listen_addr = 127.0.0.1
           listen_port = 16432
           unix_socket_dir = $pool_dir
+
           auth_type = plain
           auth_file = $pool_dir/users.txt
+
           pool_mode = transaction
           default_pool_size = 1
           max_client_conn = 10
+
+          # Intentionally disabled to test transaction-local RLS context.
           server_reset_query_always = 0
+
           pidfile = $pool_dir/pgbouncer.pid
           logfile = $pool_dir/pgbouncer.log
           INI
+
           pgbouncer -d "$pool_dir/pgbouncer.ini"
+
           for i in $(seq 1 30); do
-            if PGPASSWORD=synthetic-ci-runtime psql -h 127.0.0.1 -p 16432 -U rls_test_app -d rls_test_package -c 'SELECT 1'; then
-              echo 'RLS_TEST_POOL_DSN=pgsql:host=127.0.0.1;port=16432;dbname=rls_test_package' >> "$GITHUB_ENV"
+            if PGPASSWORD="$RLS_TEST_APP_PASSWORD" \
+              psql \
+                -w \
+                -h 127.0.0.1 \
+                -p 16432 \
+                -U "$RLS_TEST_APP_USER" \
+                -d "$RLS_TEST_DATABASE" \
+                -c 'SELECT 1' >/dev/null 2>&1; then
+
+              printf 'RLS_TEST_POOL_DSN=pgsql:host=127.0.0.1;port=16432;dbname=%s\n' \
+                "$RLS_TEST_DATABASE" >> "$GITHUB_ENV"
+
               exit 0
             fi
+
             sleep 1
           done
+
           cat "$pool_dir/pgbouncer.log"
           exit 1
-      - name: PgBouncer integration tests (no skipped tests)
+
+      - name: PgBouncer integration tests
         run: composer test:pgbouncer
+
       - name: Native scope microbenchmark (measurement, not performance gate)
         run: php tools/benchmark.php 30 > benchmark.json
+
       - name: Retain native benchmark evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: rls-benchmark-php${{ matrix.php }}-pg${{ matrix.postgres }}
           path: benchmark.json
           if-no-files-found: error
+          retention-days: 14
