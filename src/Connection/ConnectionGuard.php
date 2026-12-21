@@ -106,6 +106,23 @@ final class ConnectionGuard
         return self::$activeScopes[$this->connection] ?? null;
     }
 
+    /**
+     * Validate the result at the PDO boundary.
+     *
+     * Laravel's connection contract declares getPdo() as returning PDO, but test doubles
+     * and custom connection implementations can still violate that contract at runtime.
+     * Keep the check in a mixed-typed boundary so PHPStan validates the guard itself
+     * without pretending that a broken implementation is impossible.
+     */
+    private static function requireLiveWriterPdo(mixed $pdo): PDO
+    {
+        if (! $pdo instanceof PDO) {
+            throw new LogicException('RLS scope requires a live writer PDO; resolve a fresh connection outside the scope.');
+        }
+
+        return $pdo;
+    }
+
     /** @param list<string> $names */
     public function acquire(array $names): ScopeState
     {
@@ -116,9 +133,9 @@ final class ConnectionGuard
         if ($this->connection->transactionLevel() !== 0) {
             throw new LogicException('RLS session scope requires no existing transaction.');
         }
-        // getPdo() resolves a lazy writer connection and returns the physical PDO.
-        // Raw-PDO accessors remain nullable because they deliberately do not connect.
-        $pdo = $this->connection->getPdo();
+        // getPdo() resolves a lazy writer connection. Validate its runtime result
+        // before using it as a WeakMap key or accessing physical connection attributes.
+        $pdo = self::requireLiveWriterPdo($this->connection->getPdo());
         $writers = self::$activeWriters ??= new WeakMap;
         if (isset($writers[$pdo])) {
             throw new LogicException('Overlapping RLS scopes on the same writer PDO are not supported.');

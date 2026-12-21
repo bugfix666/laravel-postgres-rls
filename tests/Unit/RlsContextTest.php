@@ -384,6 +384,7 @@ final class RlsContextTest extends TestCase
         $connection->method('transactionLevel')->willReturn(0);
         $connection->expects(self::once())->method('getPdo')->willReturn(null);
         $connection->expects(self::never())->method('selectOne');
+        $this->expectException(LogicException::class);
         $this->expectExceptionMessage('live writer PDO');
         (new RlsContext($connection))->runIsolatedSession(['example.tenant_id'], static fn () => self::fail('Unsafe scope executed.'));
     }
