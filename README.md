@@ -1,11 +1,16 @@
 # Laravel PostgreSQL RLS
 
-**Package:** `bugfix666/laravel-postgres-rls` · **Namespace:** `Bugfix666\LaravelPostgresRls`  
-**Release:** `0.1.0` — unpublished release candidate. **Runtime verification is pending.**
+[![Latest Version on Packagist](https://img.shields.io/packagist/v/bugfix666/laravel-postgres-rls.svg?style=flat-square)](https://packagist.org/packages/bugfix666/laravel-postgres-rls)
+[![CI](https://github.com/bugfix666/laravel-postgres-rls/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bugfix666/laravel-postgres-rls/actions/workflows/ci.yml)
+![PHP](https://img.shields.io/badge/PHP-8.4-777BB4?logo=php&logoColor=white)
+![Laravel](https://img.shields.io/badge/Laravel-13-FF2D20?logo=laravel&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white)
 
-Explicit, connection-bound PostgreSQL Row-Level Security (RLS) infrastructure for Laravel. Manage trusted custom PostgreSQL settings (GUCs), transaction-local and session-scoped context, migration-time policies and runtime catalog audits without coupling your domain to an ORM tenancy framework.
+**Package:** `bugfix666/laravel-postgres-rls` · **Namespace:** `Bugfix666\LaravelPostgresRls`
 
-The library does not resolve tenants, authenticate users, create database roles, replace repository filters or install middleware automatically. These are deliberate boundaries.
+Laravel package for secure PostgreSQL Row-Level Security (RLS) and tenant data isolation.
+
+It provides guarded connection-bound context, transaction lifecycle protection, migration-time policy helpers and runtime catalog audits. It does not authenticate users, authorize tenants, create database roles or replace application-level repository filters.
 
 ## Contents
 
@@ -34,28 +39,8 @@ The library does not resolve tenants, authenticate users, create database roles,
 | Connection | Non-persistent, unsplit writer; default session-affine, opt-in transaction-only candidate (native proxy acceptance pending) |
 | Tests | PHPUnit `^12.5`; disposable PostgreSQL with separate owner/runtime roles |
 
-The current package is a **local, proprietary release candidate**. No public Composer registry entry, Git repository, tag or successful runtime compatibility matrix is asserted. Do not fetch an unrelated package with the same name.
+The source is maintained in the [public GitHub repository](https://github.com/bugfix666/laravel-postgres-rls). The installation example below uses a local Composer path repository; configure a Composer or VCS repository separately when consuming the package from another project. CI verification covers the pinned environment described below, not every possible PostgreSQL or proxy deployment.
 
-### Local Composer path repository (current distribution)
-
-Copy this directory into `packages/laravel-postgres-rls` in your Laravel application, then add a path repository to the application's `composer.json`:
-
-```json
-{
-  "repositories": [
-    {
-      "type": "path",
-      "url": "packages/laravel-postgres-rls",
-      "options": {
-        "symlink": true,
-        "reference": "config",
-        "versions": { "bugfix666/laravel-postgres-rls": "0.1.0" }
-      }
-    }
-  ],
-  "require": { "bugfix666/laravel-postgres-rls": "0.1.0" }
-}
-```
 
 Merge these entries into the existing manifest, not replace the entire file. Resolve only the new dependency and commit the actual generated lock:
 
@@ -66,13 +51,13 @@ composer install
 php artisan package:discover
 ```
 
-Review the lock diff before installation; never fabricate the lock or broadly update unrelated dependencies. The consuming Marketplace Operator AI project provides a guarded `make rls-package-lock` for its exact baseline. For a future approved tagged and published release, use `composer require bugfix666/laravel-postgres-rls:^0.1` with the authorized repository configured.
+Review the lock diff before installation; never fabricate the lock or broadly update unrelated dependencies. The consuming Marketplace Operator AI project provides a guarded `make rls-package-lock` for its exact baseline. When installing from a configured Composer repository, use `composer require bugfix666/laravel-postgres-rls` and commit the generated lock file.
 
 ### Laravel discovery and standalone use
 
 `RlsServiceProvider` is registered via Composer Laravel auto-discovery. If discovery is disabled, register `Bugfix666\LaravelPostgresRls\RlsServiceProvider::class` in `bootstrap/providers.php`. The provider binds `Context\RlsContext`, its `Context\RlsContextContract` alias, `RlsSchema`, `Security\RlsStatus` and `Security\PolicyInspector` as transient services. It also binds `Integration\LaravelContext` lazily; resolving that service requires the Log and Queue components provided by full Laravel. The same default or configured named database connection is used at resolution time. Do not retain context instances across tenant requests, reconnects or a change of default connection.
 
-The provider installs the `GuardedPostgresConnection` resolver for Laravel's `pgsql` driver before connections are resolved. It rejects a competing resolver rather than silently replacing it. `RlsContext` requires this guarded connection; direct construction uses `new GuardedPostgresConnection($pdo, $database, $prefix, ['driver' => 'pgsql'])`. `RlsSchema` and `RlsStatus` also accept ordinary PostgreSQL connections. The Artisan integration requires a Laravel application. Restart long-lived workers after changing the package. This unpublished candidate intentionally rejects older unguarded integration patterns.
+The provider installs the `GuardedPostgresConnection` resolver for Laravel's `pgsql` driver before connections are resolved. It rejects a competing resolver rather than silently replacing it. `RlsContext` requires this guarded connection; direct construction uses `new GuardedPostgresConnection($pdo, $database, $prefix, ['driver' => 'pgsql'])`. `RlsSchema` and `RlsStatus` also accept ordinary PostgreSQL connections. The Artisan integration requires a Laravel application. Restart long-lived workers after changing the package. This package intentionally rejects older unguarded integration patterns.
 
 ## Architecture and threat model
 
@@ -576,9 +561,23 @@ composer benchmark -- 30
 
 The integration suite creates/drops only a random synthetic table. It validates actual runtime/owner roles, FORCE, cross-tenant CRUD, missing-context and batch cleanup, leaked savepoint rollback, positive/negative policy inventory and exact-definition diagnostics (including same-name drift), resolver freshness, atomic rollback when policy DDL fails, guarded ordinary Laravel transactions, raw rollback/reopen detection and forbidden reconnect. It refuses to pass when the integration suite is skipped. `phpunit.pgsql.xml` is separate from the unit suite.
 
+### Synthetic benchmark
+
+`tools/benchmark.php` compares ordinary Laravel transaction-local GUC access, the guarded connection and a managed RLS scope. It uses only synthetic `current_setting()` reads (0, 1 and 10 reads per transaction), reports sample count, median, p95 and minimum latency, and writes JSON to standard output. It does not benchmark table queries, concurrent traffic or application throughput.
+
+The benchmark requires `RLS_TEST_DATABASE`, `RLS_TEST_DSN`, `RLS_TEST_APP_USER` and `RLS_TEST_APP_PASSWORD`, using a disposable `rls_test_*` database and restricted runtime role. `RLS_TEST_POOL_DSN` is optional; when supplied, a fourth case measures the dedicated PgBouncer transaction-pooling path. It must be a distinct DSN to the same disposable database. The benchmark creates no tables and must never target production:
+
+```bash
+php tools/benchmark.php 30 > benchmark.json
+# Or use the Composer script:
+composer benchmark -- 30
+```
+
+After a successful run, CI uploads the JSON report as a build artifact (14-day retention). A failed benchmark is a failed measurement, not a performance result; do not infer overhead or throughput from a partial run.
+
 For the separate real PgBouncer test, provision a disposable one-backend transaction pool and configure the seven `RLS_TEST_*` variables. The local runner loads `.env.pgbouncer` automatically; start with `cp env.pgbouncer.example .env.pgbouncer` and follow [`docs/pgbouncer-testing.md`](docs/pgbouncer-testing.md). The command does not create infrastructure or accept a production endpoint.
 
-A standalone GitHub Actions workflow is provided in `.github/workflows/ci.yml` for PHP 8.4 / Laravel 13 and the project's pinned PostgreSQL integration target. It is intended for the root of the standalone package repository; nested workflows are not picked up by the consuming monorepo. The workflow and compatibility targets are **configured, not executed or certified** in the authoring environment. Additional Laravel/PHP/PostgreSQL versions should be added only with actual resolution and integration evidence.
+A standalone GitHub Actions workflow is provided in `.github/workflows/ci.yml` for PHP 8.4 / Laravel 13 and the project's pinned PostgreSQL integration target. It provisions disposable PostgreSQL and PgBouncer services, then runs the package checks and synthetic benchmark. The latest completed workflow run on `main` passed, including PostgreSQL integration, PgBouncer transaction-pooling checks and the synthetic benchmark. This verifies the pinned CI environment only; it is not a blanket compatibility guarantee for arbitrary production topologies. Add other Laravel/PHP/PostgreSQL versions only with actual dependency-resolution and integration evidence.
 
 See [release verification and reviewed baselines](docs/release-verification.md) for exact evidence requirements, supported deployment boundaries and the isolated baseline workflow.
 
@@ -604,9 +603,9 @@ In Marketplace Operator AI, the root application uses the existing `make rls-pac
 
 ## Release and license
 
-See [CHANGELOG.md](CHANGELOG.md). The source is proprietary, matching its source project. No public publication or license change is implied. Before tagging a release, validate the actual package manifest/lock resolution, run PHPUnit and real PostgreSQL integration tests, review runtime role/policy behavior, verify Laravel package discovery, and obtain owner authorization for distribution. The current source candidate has not completed these runtime gates.
+See [CHANGELOG.md](CHANGELOG.md) and [LICENSE.md](LICENSE.md). Tagged source releases are available through [GitHub Releases](https://github.com/bugfix666/laravel-postgres-rls/releases). Before distributing the package, reconcile the license declared in `composer.json` with the repository's `LICENSE.md`; the current declarations are inconsistent. A successful CI run does not certify an arbitrary production topology.
 
-## Transaction-only pooling (candidate, native acceptance required)
+## Transaction-only PgBouncer pooling (experimental)
 
 For a dedicated transaction-mode PgBouncer connection, set these keys in that Laravel database connection configuration:
 
@@ -621,4 +620,4 @@ Remove `search_path`, `schema`, `timezone`, `isolation_level`, `synchronous_comm
 
 `RlsContext::transaction()` and `transactionFor()` require exactly the complete `rls_settings` map; use an empty string for a deliberately absent claim only when the policy treats it as denied. The scope begins before any claim read or write, rejects nonempty residual claims (including the ownership marker), rejects a backend whose role/row_security/temp/search_path state differs from the declared baseline, uses transaction-local GUC only, and completes without session cleanup. Ordinary SQL or transaction entry outside an explicit RLS scope is rejected by the guarded Laravel connection. Session setters and session cleanup are rejected, including inside the scope. Nested Laravel savepoints inside the managed transaction remain allowed. Materialize results before returning; raw PDO/SQL, deferred queries, connection switching and session state changes remain caller violations. Do not rely on the package as an SQL sandbox.
 
-Use unnamed parameterized statements (as above) or separately verify driver/proxy prepared statement compatibility. Actual server reuse, rollback and dirty-pool rejection must pass `composer test:pgbouncer` with a dedicated disposable one-backend pool. Do not deploy this candidate before native acceptance. Statement pooling is not supported. Marketplace Operator AI still uses its direct, session-affine connection and must not enable this mode without refactoring its session-based authorization flows.
+Use unnamed parameterized statements (as above) or separately verify driver/proxy prepared statement compatibility. The repository CI runs `composer test:pgbouncer` against a dedicated disposable one-backend pool to exercise backend reuse, rollback and dirty-pool rejection. Repeat the acceptance test against the exact PgBouncer/PostgreSQL versions and configuration intended for deployment; a passing CI pool test is not a blanket production compatibility guarantee. Statement pooling is not supported. Marketplace Operator AI still uses its direct, session-affine connection and must not enable this mode without refactoring its session-based authorization flows.
