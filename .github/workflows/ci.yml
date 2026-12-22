@@ -41,6 +41,8 @@ jobs:
       RLS_TEST_OWNER_PASSWORD: synthetic-ci-owner
       RLS_TEST_APP_USER: rls_test_app
       RLS_TEST_APP_PASSWORD: synthetic-ci-runtime
+      RLS_TEST_MIGRATION_ROLE: rls_test_migration_guard
+      RLS_TEST_UNSAFE_MIGRATION_ROLE: rls_test_unsafe_guard
 
     steps:
       - name: Checkout repository
@@ -102,6 +104,8 @@ jobs:
             -v owner_password="$RLS_TEST_OWNER_PASSWORD" \
             -v app_user="$RLS_TEST_APP_USER" \
             -v app_password="$RLS_TEST_APP_PASSWORD" \
+            -v migration_role="$RLS_TEST_MIGRATION_ROLE" \
+            -v unsafe_migration_role="$RLS_TEST_UNSAFE_MIGRATION_ROLE" \
             -v database_name="$RLS_TEST_DATABASE" <<'SQL'
           CREATE ROLE :"owner_user"
             LOGIN
@@ -122,6 +126,13 @@ jobs:
             NOCREATEROLE
             NOREPLICATION
             NOINHERIT;
+
+          CREATE ROLE :"migration_role"
+            NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+          CREATE ROLE :"unsafe_migration_role"
+            NOLOGIN NOSUPERUSER NOBYPASSRLS CREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+          GRANT :"migration_role" TO :"owner_user" WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+          GRANT :"unsafe_migration_role" TO :"owner_user" WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 
           CREATE DATABASE :"database_name"
             OWNER :"owner_user";

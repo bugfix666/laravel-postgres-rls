@@ -34,6 +34,10 @@ Use a new local/CI PostgreSQL instance; do not reuse production or a shared data
 ```sql
 CREATE ROLE rls_test_owner LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
 CREATE ROLE rls_test_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+CREATE ROLE rls_test_migration_guard NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+CREATE ROLE rls_test_unsafe_guard NOLOGIN NOSUPERUSER NOBYPASSRLS CREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+GRANT rls_test_migration_guard TO rls_test_owner WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+GRANT rls_test_unsafe_guard TO rls_test_owner WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 CREATE DATABASE rls_test_package OWNER rls_test_owner;
 ```
 
@@ -48,4 +52,4 @@ GRANT USAGE ON SCHEMA public TO rls_test_app;
 GRANT USAGE, CREATE ON SCHEMA public TO rls_test_owner;
 ```
 
-Set synthetic passwords securely. Set the six `RLS_TEST_*` environment variables from the README and run `composer test:pgsql`. The test connects as both roles, verifies the actual database and role properties, and creates/drops only its randomly named test table. The CI workflow uses disposable synthetic credentials, not application secrets. Tear down the disposable instance after tests.
+Set synthetic passwords securely. Set the `RLS_TEST_*` environment variables from the README, including both migration role names, and run `composer test:pgsql`. The unsafe role exists only to verify rejection and must never be provisioned outside disposable tests. The test connects as both roles, verifies the actual database and role properties, and creates/drops only its randomly named test table. The CI workflow uses disposable synthetic credentials, not application secrets. Tear down the disposable instance after tests.

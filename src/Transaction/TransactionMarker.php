@@ -26,7 +26,8 @@ final class TransactionMarker
         return $marker;
     }
 
-    public static function assert(PDO $pdo, string $marker, bool $requireTemporaryIsolation = false, ?string $expectedSearchPath = null): void
+    /** @param list<string> $migrationRoles */
+    public static function assert(PDO $pdo, string $marker, bool $requireTemporaryIsolation = false, ?string $expectedSearchPath = null, array $migrationRoles = [], ?string $migrationLogin = null): void
     {
         if (! $pdo->inTransaction()) {
             throw new LogicException('RLS owned transaction was closed.');
@@ -34,6 +35,14 @@ final class TransactionMarker
         $statement = $pdo->query(<<<'SQL'
             SELECT pg_catalog.current_setting('laravel_rls.scope_token', true) AS marker,
                    (current_user = session_user)::int AS same_role,
+                   current_user AS active_role,
+                   session_user AS login_role,
+                   COALESCE((SELECT (NOT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper AND NOT r.rolbypassrls
+                       AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolreplication)::int
+                       FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), 0) AS safe_delegated_role,
+                   COALESCE((SELECT (r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper AND NOT r.rolbypassrls
+                       AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolreplication)::int
+                       FROM pg_catalog.pg_roles AS r WHERE r.rolname = session_user), 0) AS safe_migration_login,
                    (pg_catalog.current_setting('row_security') = 'on')::int AS row_security_on,
                    (pg_catalog.pg_my_temp_schema() = 0)::int AS no_temp_schema,
                    (NOT pg_catalog.has_database_privilege(current_user, current_database(), 'TEMPORARY'))::int AS no_temp_privilege,
@@ -42,7 +51,10 @@ final class TransactionMarker
         $state = $statement === false ? false : $statement->fetch(PDO::FETCH_ASSOC);
         if (! is_array($state)
             || $state['marker'] !== $marker
-            || (int) $state['same_role'] !== 1
+            || ((int) $state['same_role'] !== 1 && (
+                $migrationLogin === null || ($state['login_role'] ?? null) !== $migrationLogin
+                || ! in_array($state['active_role'] ?? null, $migrationRoles, true)
+                || (int) ($state['safe_delegated_role'] ?? 0) !== 1 || (int) ($state['safe_migration_login'] ?? 0) !== 1))
             || (int) $state['row_security_on'] !== 1
             || ($requireTemporaryIsolation && (int) $state['no_temp_schema'] !== 1)
             || ($requireTemporaryIsolation && (int) $state['no_temp_privilege'] !== 1)

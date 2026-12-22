@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bugfix666\LaravelPostgresRls\Transaction;
 
 use Bugfix666\LaravelPostgresRls\Connection\ConnectionGuard;
+use Bugfix666\LaravelPostgresRls\Connection\GuardedPostgresConnection;
+use Bugfix666\LaravelPostgresRls\Schema\SqlNames;
 use Closure;
 use Illuminate\Database\Connection;
 use LogicException;
@@ -141,6 +143,8 @@ final class TransactionGuard
                     throw new LogicException('Transaction callback requires its original writer transaction.');
                 }
                 $marker = TransactionMarker::establish($pdo);
+                // Delegation is allowed only after a clean callback begins.
+                TransactionMarker::assert($pdo, $marker);
                 $this->callbackWriter = $pdo;
                 $this->callbackMarker = $marker;
             }
@@ -150,7 +154,8 @@ final class TransactionGuard
                 if ($this->connection->transactionLevel() !== $level) {
                     $this->failCallback('Transaction callback changed its transaction depth.');
                 }
-                $this->assertExecutionBoundary();
+                // A delegated role may not survive the outer callback.
+                $this->assertExecutionBoundary(! $root);
 
                 return $result;
             } finally {
@@ -164,7 +169,7 @@ final class TransactionGuard
         };
     }
 
-    public function assertExecutionBoundary(): void
+    public function assertExecutionBoundary(bool $allowMigrationRole = true): void
     {
         ConnectionGuard::assertBeforeQuery($this->connection);
         if ($this->callbackFailure !== null) {
@@ -184,10 +189,41 @@ final class TransactionGuard
             }
         }
         try {
-            TransactionMarker::assert($pdo, $this->callbackMarker);
+            [$roles, $login] = $allowMigrationRole ? $this->migrationRolePolicy() : [[], null];
+            TransactionMarker::assert($pdo, $this->callbackMarker, migrationRoles: $roles, migrationLogin: $login);
         } catch (LogicException $error) {
             $this->failCallback($error->getMessage());
         }
+    }
+
+    /** @return array{list<string>, ?string} */
+    private function migrationRolePolicy(): array
+    {
+        $roles = $this->connection->getConfig('rls_migration_roles');
+        $login = $this->connection->getConfig('rls_migration_login');
+        if ($roles === null && $login === null) {
+            return [[], null];
+        }
+        if (! $this->connection instanceof GuardedPostgresConnection || $this->connection->usesTransactionPooling()
+            || ! is_string($login) || ! is_array($roles) || ! array_is_list($roles) || $roles === [] || count($roles) > 32) {
+            throw new LogicException('Invalid RLS migration role policy.');
+        }
+        try {
+            SqlNames::identifier($login);
+            foreach ($roles as $role) {
+                if (! is_string($role)) {
+                    throw new LogicException('Invalid RLS migration role policy.');
+                }
+                SqlNames::identifier($role);
+            }
+        } catch (\InvalidArgumentException) {
+            throw new LogicException('Invalid RLS migration role policy.');
+        }
+        if (count(array_unique($roles)) !== count($roles)) {
+            throw new LogicException('Invalid RLS migration role policy.');
+        }
+
+        return [$roles, $login];
     }
 
     public function assertMayCompleteCallback(int $toLevel): void

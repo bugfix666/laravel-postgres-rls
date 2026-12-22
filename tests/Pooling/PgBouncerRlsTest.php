@@ -116,13 +116,25 @@ final class PgBouncerRlsTest extends TestCase
                 $rogue->exec('SET row_security TO on');
             }
 
-            // search_path is session state too; a backend reused by transaction
-            // pooling must not resolve unqualified names in a previous client's schema.
+            // PgBouncer 1.26 tracks search_path with PostgreSQL 18+, so a
+            // different client may receive its own safe value on the same
+            // backend. The contaminating client must still be rejected.
             $rogue->exec('SET search_path TO rls_missing_schema');
             try {
+                $rogueConnection = new GuardedPostgresConnection($rogue, $database, '', $config);
+                $rogueContext = new RlsContext($rogueConnection);
                 try {
-                    $run($a, $contextA, 'a');
+                    $run($rogueConnection, $rogueContext, 'a');
                     self::fail('Backend with an unexpected search_path was accepted.');
+                } catch (LogicException $error) {
+                    self::assertStringContainsString('including search_path', $error->getMessage());
+                }
+
+                // Both supported pool behaviours are safe: either the next
+                // client gets its tracked path, or the guard rejects the leak.
+                $rogue->exec('SET search_path TO rls_missing_schema');
+                try {
+                    self::assertSame($pid, $run($a, $contextA, 'a'));
                 } catch (LogicException $error) {
                     self::assertStringContainsString('including search_path', $error->getMessage());
                 }

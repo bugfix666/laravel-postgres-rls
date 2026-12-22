@@ -112,6 +112,7 @@ return [
 ```
 
 - `connection`: `null` or a non-empty Laravel connection name. Always use the same connection for the context and business queries. The migration process must resolve the migration/owner connection, not a runtime role. Keep the default `null` in applications that switch their default connection by process.
+- A dedicated session-affine migration connection can explicitly set `rls_migration_login` to its login role and `rls_migration_roles` to a nonempty list of reviewed PostgreSQL role names in the Laravel database connection configuration. The login must have PostgreSQL `SET` membership in each role. Both the login and delegated roles must be NOINHERIT and lack superuser, bypass-RLS, role/database creation and replication privileges. Only listed NOLOGIN delegated roles are accepted while the guarded transaction is active. The callback must restore the login role before returning. RLS contexts still require the login role and reject delegated roles. The default has no allowed role switches. Never put migration credentials, memberships or this configuration on the application/worker connection. Transaction pooling is unsupported for this migration policy.
 - `status.schema`: schema for the catalog audit; `public` by default.
 - `status.tables`: map of unqualified table name to an **exact** list of expected policy names. An empty list for an individual table checks that a permissive policy applies but does not detect policy-name drift. An empty map fails the audit.
 - `status.policy_definitions`: optional exact reviewed definitions for the full policy inventory of a table.
@@ -551,6 +552,8 @@ export RLS_TEST_DSN='pgsql:host=127.0.0.1;port=5432;dbname=rls_test_package'
 export RLS_TEST_DATABASE=rls_test_package
 export RLS_TEST_OWNER_USER=rls_test_owner
 export RLS_TEST_APP_USER=rls_test_app
+export RLS_TEST_MIGRATION_ROLE=rls_test_migration_guard
+export RLS_TEST_UNSAFE_MIGRATION_ROLE=rls_test_unsafe_guard
 # Inject RLS_TEST_OWNER_PASSWORD and RLS_TEST_APP_PASSWORD from the test secret store.
 composer test:pgsql
 # All contract, static analysis, PHPUnit and native gates in order:
