@@ -71,7 +71,7 @@ try {
         if (! str_starts_with($poolDsn, 'pgsql:') || $poolDsn === $dsn) {
             throw new InvalidArgumentException('Use a distinct disposable PgBouncer endpoint.');
         }
-        $pooled = new GuardedPostgresConnection($newPdo($poolDsn), $db, '', ['driver' => 'pgsql', 'rls_pooling' => 'transaction', 'rls_settings' => [$setting]]);
+        $pooled = new GuardedPostgresConnection($newPdo($poolDsn), $db, '', ['driver' => 'pgsql', 'rls_pooling' => 'transaction', 'rls_settings' => [$setting], 'rls_search_path' => ['public']]);
         $pooledContext = new RlsContext($pooled);
         $cases['pgbouncer_transaction_only'] = static fn (int $n) => $pooledContext->transaction([$setting => $value], static fn () => $queries($pooled, $n));
     }
@@ -81,7 +81,7 @@ try {
         $names = array_keys($cases);
         // Rotate order to reduce systematic first/last timing bias. Warm all cases.
         for ($i = -5; $i < $samples; $i++) {
-            for ($offset = 0; $offset < count($names); $offset++) {
+            for ($offset = 0, $offsetMax = count($names); $offset < $offsetMax; $offset++) {
                 $name = $names[(($i + 6) + $offset) % count($names)];
                 $start = hrtime(true);
                 $cases[$name]($n);
@@ -110,6 +110,6 @@ try {
         'workload' => 'Synthetic current_setting reads; no table workload, no concurrent clients',
         'results' => $results], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR)."\n";
 } catch (Throwable $error) {
-    fwrite(STDERR, 'Benchmark failed ('.get_class($error).").\n");
+    fwrite(STDERR, 'Benchmark failed ('.get_class($error).'): '.$error->getMessage()."\n");
     exit(1);
 }
